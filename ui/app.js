@@ -126,7 +126,6 @@
   const showEmpty = (message) => {
     current = null;
     $("empty").hidden = false;
-    updateNativeButton();
     $("composer").hidden = true;
     $("transcript").innerHTML = "";
     $("railNote").textContent = message || "";
@@ -154,7 +153,6 @@
     harnesses = state.harnesses || [];
     await loadSessions();
     renderFilter();
-    updateNativeButton();
     void loadDiscovered();
   }
 
@@ -258,15 +256,6 @@
     const indexed = new Set(sessions.map((session) => `${session.harness}:${session.harness_session_id}`));
     return [...sessions, ...discovered.filter((session) => !indexed.has(`${session.harness}:${session.session_id}`))]
       .sort((left, right) => String(right.updated_at || "").localeCompare(String(left.updated_at || "")));
-  }
-
-  function nativeEntry() {
-    if (current) return harnesses.find((entry) => entry.id === current.harness) || null;
-    return harnesses.find((entry) => entry.id === registry.default) || null;
-  }
-
-  function updateNativeButton() {
-    $("railNative").hidden = !nativeEntry()?.web?.mount;
   }
 
   function applyView() {
@@ -540,7 +529,6 @@
     usage = session.usage || null;
     renderUsage();
     renderContextChip();
-    updateNativeButton();
     renderRail();
     void pollActivity();
     try {
@@ -1354,43 +1342,386 @@
     $("transcript").appendChild(card);
   }
 
-  // -- Native web workspace ---------------------------------------------
+  // -- Startup destination ----------------------------------------------
+
+  async function openWebEntry(entry, sessionId = "") {
+    const web = entry?.web;
+    if (!web?.mount) throw new Error("This harness has no web workspace.");
+    let status = await H.backend(`/api/native/status?harness=${encodeURIComponent(entry.id)}`);
+    if (!status.available) throw new Error(status.error || "No web workspace is configured.");
+    if (!status.running) {
+      status = await H.backend("/api/native/start", "POST", { harness: entry.id });
+    }
+    if (!status.running && status.error) throw new Error(status.error);
+    let token = "";
+    if (web.handoff) {
+      const pair = await H.backend("/api/native/pair", "POST", { harness: entry.id });
+      token = pair?.auth_token || "";
+    }
+    let target = sessionId && web.path ? web.path.replace("{session}", encodeURIComponent(sessionId)) : "/";
+    if (token) {
+      target += `${target.includes("?") ? "&" : "?"}auth_token=${encodeURIComponent(token)}`;
+    }
+    await window.orqella.call("app.open", {
+      mount: web.mount,
+      node: node(),
+      path: target,
+    });
+  }
 
   async function openNative(sessionId, harnessId) {
     const id = harnessId || current?.harness || wantedHarness || harnesses.find((entry) => entry.web?.mount)?.id;
     const entry = harnesses.find((item) => item.id === id);
-    const web = entry?.web;
-    if (!web?.mount) {
-      toast("This harness has no web workspace.");
-      return;
-    }
-    try {
-      $("railNative").disabled = true;
-      let status = await H.backend(`/api/native/status?harness=${encodeURIComponent(id)}`);
-      if (!status.available) throw new Error(status.error || "No web workspace is configured.");
-      if (!status.running) {
-        status = await H.backend("/api/native/start", "POST", { harness: id });
-      }
-      if (!status.running && status.error) throw new Error(status.error);
-      let token = "";
-      if (web.handoff) {
-        const pair = await H.backend("/api/native/pair", "POST", { harness: id });
-        token = pair?.auth_token || "";
-      }
-      let target = sessionId && web.path ? web.path.replace("{session}", encodeURIComponent(sessionId)) : "/";
-      if (token) {
-        target += `${target.includes("?") ? "&" : "?"}auth_token=${encodeURIComponent(token)}`;
-      }
-      await window.orqella.call("app.open", {
-        mount: web.mount,
-        node: node(),
-        path: target,
+    return openWebEntry(entry, sessionId);
+  }
+
+  // -- Startup destination ----------------------------------------------
+
+  let workspaceStarted = false;
+  let xtermAssets = null;
+  const embed = {
+    term: null,
+    fit: null,
+    ws: null,
+    session: null,
+    entry: null,
+    ctrlPending: false,
+    generation: 0,
+  };
+
+  const explicitWorkspacePath = () => H.isExplicitWorkspacePath(location.search);
+
+  function showStartupShell() {
+    $("harness").hidden = true;
+    $("startupShell").hidden = false;
+  }
+
+  function showWorkspaceShell() {
+    $("startupShell").hidden = true;
+    $("harness").hidden = false;
+  }
+
+  function setStartupStatus(text, kind = "") {
+    const chip = $("startupChip");
+    chip.textContent = text;
+    chip.className = `chip ${kind}`;
+  }
+
+  function showStartupMessage({ title, text, eyebrow = "Startup destination", openLabel = "", onOpen = null }) {
+    $("startupTerminal").hidden = true;
+    $("startupMessage").hidden = false;
+    $("startupMessageEyebrow").textContent = eyebrow;
+    $("startupMessageTitle").textContent = title;
+    $("startupMessageText").textContent = text || "";
+    const open = $("startupOpen");
+    open.hidden = !onOpen;
+    open.textContent = openLabel || "Try again";
+    open.onclick = onOpen ? () => { void onOpen(); } : null;
+    $("startupRestart").hidden = true;
+    $("startupKeybar").hidden = true;
+  }
+
+  async function startupCwd() {
+    const remembered = await storage.get("last_cwd");
+    return remembered?.path || "";
+  }
+
+  function loadStyle(href) {
+    return new Promise((resolve, reject) => {
+      if (document.querySelector(`link[data-startup-asset="${href}"]`)) return resolve();
+      const link = document.createElement("link");
+      link.rel = "stylesheet";
+      link.href = href;
+      link.dataset.startupAsset = href;
+      link.onload = () => resolve();
+      link.onerror = () => reject(new Error(`Could not load ${href}`));
+      document.head.appendChild(link);
+    });
+  }
+
+  function loadScript(src) {
+    return new Promise((resolve, reject) => {
+      if (document.querySelector(`script[data-startup-asset="${src}"]`)) return resolve();
+      const script = document.createElement("script");
+      script.src = src;
+      script.dataset.startupAsset = src;
+      script.onload = () => resolve();
+      script.onerror = () => reject(new Error(`Could not load ${src}`));
+      document.head.appendChild(script);
+    });
+  }
+
+  async function ensureXterm() {
+    if (window.Terminal && window.FitAddon) return;
+    if (!xtermAssets) {
+      xtermAssets = (async () => {
+        await loadStyle("vendor/xterm/xterm.css");
+        await loadScript("vendor/xterm/xterm.js");
+        await loadScript("vendor/xterm/addon-fit.js");
+        await loadScript("vendor/xterm/addon-web-links.js");
+        await loadScript("vendor/xterm/addon-unicode11.js");
+      })().catch((error) => {
+        xtermAssets = null;
+        throw error;
       });
-    } catch (error) {
-      toast(`Could not open the native workspace: ${errorText(error)}`);
-    } finally {
-      $("railNative").disabled = false;
     }
+    await xtermAssets;
+  }
+
+  function xtermTheme() {
+    const token = (name, fallback) => getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback;
+    return {
+      background: token("--bg", "#1e1e2e"),
+      foreground: token("--ink", "#cdd6f4"),
+      cursor: token("--mint", "#89b4fa"),
+      cursorAccent: token("--bg", "#1e1e2e"),
+      selectionBackground: token("--accent-soft", "rgba(137, 180, 250, .2)"),
+      black: token("--bg-inset", "#11111b"),
+      red: token("--red", "#f38ba8"),
+      green: token("--green", "#a6e3a1"),
+      yellow: token("--amber", "#f9e2af"),
+      blue: token("--blue", "#89b4fa"),
+      magenta: token("--accent-2", "#cba6f7"),
+      cyan: token("--mint-dim", "#74c7ec"),
+      white: token("--ink", "#cdd6f4"),
+      brightBlack: token("--muted-2", "#7f849c"),
+      brightRed: token("--red", "#f38ba8"),
+      brightGreen: token("--green", "#a6e3a1"),
+      brightYellow: token("--amber-2", "#fab387"),
+      brightBlue: token("--blue", "#89b4fa"),
+      brightMagenta: token("--accent-2", "#cba6f7"),
+      brightCyan: token("--mint", "#89b4fa"),
+      brightWhite: token("--ink", "#cdd6f4"),
+    };
+  }
+
+  function sendEmbed(payload) {
+    if (embed.ws && embed.ws.readyState === WebSocket.OPEN) {
+      embed.ws.send(JSON.stringify(payload));
+    }
+  }
+
+  function closeEmbedSocket() {
+    if (!embed.ws) return;
+    const socket = embed.ws;
+    embed.ws = null;
+    try { socket.close(); } catch {}
+  }
+
+  function updateEmbedKeybar() {
+    $("embedCtrl").classList.toggle("pressed", embed.ctrlPending);
+  }
+
+  function connectEmbedded(session) {
+    closeEmbedSocket();
+    const generation = embed.generation;
+    const url = new URL(H.embeddedWsPath(context, session.id), location.origin);
+    url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
+    const socket = new WebSocket(url.toString());
+    socket.binaryType = "arraybuffer";
+    embed.ws = socket;
+    socket.onopen = () => {
+      if (generation !== embed.generation) return;
+      setStartupStatus("running", "ok");
+      sendEmbed({ type: "resize", cols: embed.term.cols, rows: embed.term.rows });
+      if (!isMobileView()) embed.term.focus();
+    };
+    socket.onmessage = (event) => {
+      if (generation !== embed.generation) return;
+      if (typeof event.data !== "string") {
+        embed.term.write(new Uint8Array(event.data));
+        return;
+      }
+      let message;
+      try { message = JSON.parse(event.data); } catch { return; }
+      if (message.type === "ready" && message.session) {
+        embed.session = message.session;
+        setStartupStatus(embed.session.status === "running" ? "running" : "exited", embed.session.status === "running" ? "ok" : "warn");
+        return;
+      }
+      if (message.type === "exit") {
+        setStartupStatus("exited", "warn");
+        const entry = embed.entry;
+        showStartupMessage({
+          eyebrow: "Terminal startup destination",
+          title: `${entry?.label || "Harness"} TUI ended`,
+          text: "Restart it, or open the Orqella workspace.",
+          openLabel: "Restart",
+          onOpen: () => startEmbedded(entry, true),
+        });
+      }
+    };
+    socket.onclose = () => {
+      if (embed.ws !== socket) return;
+      embed.ws = null;
+      if (generation !== embed.generation) return;
+      if (embed.session?.status === "running") setStartupStatus("disconnected", "warn");
+    };
+    socket.onerror = () => {};
+  }
+
+  async function startEmbedded(entry, restart = false) {
+    if (!entry) return;
+    const generation = ++embed.generation;
+    $("startupTerminal").hidden = false;
+    $("startupMessage").hidden = true;
+    $("startupKeybar").hidden = false;
+    $("startupRestart").hidden = false;
+    $("startupRestart").textContent = "Restart";
+    $("startupRestart").onclick = () => { void startEmbedded(entry, true); };
+    try {
+      setStartupStatus("starting", "warn");
+      await ensureXterm();
+      if (generation !== embed.generation) return;
+      if (!embed.term) {
+        const fontFamily = getComputedStyle(document.documentElement).getPropertyValue("--font-mono").trim()
+          || 'ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace';
+        embed.term = new Terminal({
+          ...xtermTheme(),
+          allowProposedApi: true,
+          cursorBlink: true,
+          fontFamily,
+          fontSize: 13,
+          fontWeight: "400",
+          fontWeightBold: "650",
+          lineHeight: 1.16,
+          scrollback: 10000,
+          macOptionIsMeta: true,
+          rightClickSelectsWord: true,
+        });
+        embed.fit = new FitAddon.FitAddon();
+        embed.term.loadAddon(embed.fit);
+        if (window.WebLinksAddon) embed.term.loadAddon(new WebLinksAddon.WebLinksAddon());
+        if (window.Unicode11Addon) {
+          embed.term.loadAddon(new Unicode11Addon.Unicode11Addon());
+          embed.term.unicode.activeVersion = "11";
+        }
+        embed.term.open($("startupTerminal"));
+        embed.term.onData((data) => {
+          let value = data;
+          if (embed.ctrlPending && value.length === 1) {
+            value = String.fromCharCode(value.toUpperCase().charCodeAt(0) & 31);
+            embed.ctrlPending = false;
+            updateEmbedKeybar();
+          }
+          sendEmbed({ type: "input", data: value });
+        });
+        embed.term.onResize(({ cols, rows }) => sendEmbed({ type: "resize", cols, rows }));
+      }
+      embed.term.reset();
+      embed.term.clear();
+      embed.fit.fit();
+      const cols = embed.term.cols;
+      const rows = embed.term.rows;
+      if (restart) {
+        closeEmbedSocket();
+        await H.backend("/api/embedded/close", "POST", { harness: entry.id }).catch(() => null);
+      }
+      const cwd = await startupCwd();
+      const result = await H.backend("/api/embedded/start", "POST", {
+        harness: entry.id,
+        cwd,
+        cols,
+        rows,
+      });
+      if (generation !== embed.generation) return;
+      embed.session = result.session;
+      embed.entry = entry;
+      connectEmbedded(embed.session);
+    } catch (error) {
+      if (generation !== embed.generation) return;
+      setStartupStatus("failed", "bad");
+      showStartupMessage({
+        eyebrow: "Terminal startup destination",
+        title: `Could not start ${entry.label} TUI`,
+        text: errorText(error),
+        openLabel: "Try again",
+        onOpen: () => startEmbedded(entry, true),
+      });
+    }
+  }
+
+  async function initEmbeddedStartup(startup) {
+    const entry = startup.harness;
+    document.title = `${entry.label} TUI · Agent Harness`;
+    $("startupTitle").textContent = `${entry.label} TUI`;
+    wireStartupShell();
+    await startEmbedded(entry, false);
+  }
+
+  async function initWebStartup(startup) {
+    const entry = startup.harness;
+    document.title = `${entry.label} Web UI · Agent Harness`;
+    $("startupTitle").textContent = `${entry.label} Web UI`;
+    wireStartupShell();
+    setStartupStatus("web", "ok");
+    $("startupRestart").hidden = true;
+    $("startupKeybar").hidden = true;
+    $("startupTerminal").hidden = true;
+    $("startupMessage").hidden = false;
+    $("startupMessageEyebrow").textContent = "Web startup destination";
+    $("startupMessageActions").hidden = false;
+    const open = $("startupOpen");
+    open.hidden = false;
+    open.textContent = "Open again";
+    const attempt = async () => {
+      try {
+        setStartupStatus("opening", "warn");
+        $("startupMessageTitle").textContent = `Opening ${entry.label} Web UI`;
+        $("startupMessageText").textContent = "The Orqella workspace is not loaded for this destination.";
+        await openWebEntry(entry);
+        setStartupStatus("opened", "ok");
+        $("startupMessageTitle").textContent = `${entry.label} Web UI opened`;
+        $("startupMessageText").textContent = "It opened in its own app surface. Use Orqella workspace to load the conversation view.";
+      } catch (error) {
+        setStartupStatus("failed", "bad");
+        $("startupMessageTitle").textContent = `Could not open ${entry.label} Web UI`;
+        $("startupMessageText").textContent = errorText(error);
+      }
+    };
+    open.onclick = () => { void attempt(); };
+    await attempt();
+  }
+
+  function wireStartupShell() {
+    if (wireStartupShell.wired) return;
+    wireStartupShell.wired = true;
+    $("startupWorkspace").onclick = () => { void openWorkspaceFromStartup(); };
+    $("startupRestart").onclick = () => { void startEmbedded(embed.entry, true); };
+    $("startupKeybar").querySelectorAll("[data-embed-key]").forEach((button) => {
+      button.onclick = () => {
+        const key = button.dataset.embedKey;
+        if (key === "keyboard") {
+          embed.term?.focus();
+          return;
+        }
+        if (key === "ctrl") {
+          embed.ctrlPending = !embed.ctrlPending;
+          updateEmbedKeybar();
+          return;
+        }
+        const sequence = { esc: "\x1b", tab: "\t", up: "\x1b[A", down: "\x1b[B", left: "\x1b[D", right: "\x1b[C" }[key] || "";
+        if (sequence) sendEmbed({ type: "input", data: sequence });
+      };
+    });
+    window.addEventListener("resize", () => {
+      if (!embed.term || $("startupTerminal").hidden) return;
+      embed.fit.fit();
+      sendEmbed({ type: "resize", cols: embed.term.cols, rows: embed.term.rows });
+    });
+    window.addEventListener("beforeunload", closeEmbedSocket);
+  }
+
+  async function openWorkspaceFromStartup() {
+    try {
+      await window.orqella.call("module.open", { path: "/?stay=1" });
+    } catch {
+      location.search = "?stay=1";
+    }
+  }
+
+  function isMobileView() {
+    return matchMedia("(max-width: 760px), (pointer: coarse)").matches;
   }
 
   // -- new session -------------------------------------------------------
@@ -1603,7 +1934,6 @@
       if (document.visibilityState === "visible") pollActivity();
     });
     $("railNew").onclick = () => { closeRail(); showNewSession(); };
-    $("railNative").onclick = () => { closeRail(); openNative(current?.harness_session_id); };
     $("railRefresh").onclick = () => refreshAll();
     $("optionsToggle").onclick = () => {
       const expanded = $("composerTools").classList.toggle("expanded");
@@ -1734,8 +2064,18 @@
     window.addEventListener("beforeunload", closeSocket);
   }
 
-  window.orqella.ready(async (ctx) => {
-    context = ctx;
+  async function loadStartup() {
+    try {
+      const startup = await H.backend("/api/startup");
+      if (startup && typeof startup === "object") return startup;
+    } catch {}
+    return { kind: "orqella", landing: "orqella", harness: null };
+  }
+
+  async function initWorkspace() {
+    if (workspaceStarted) return;
+    workspaceStarted = true;
+    showWorkspaceShell();
     wire();
     const savedView = await storage.get("view").catch(() => null);
     hideThoughts = savedView?.thoughts === true;
@@ -1763,8 +2103,13 @@
         } catch (error) {
           const entry = harnesses.find((item) => item.id === wantedHarness);
           if (entry?.web?.mount) {
-            toast("Could not open this session in Agent Harness; opening the native workspace.");
-            return openNative(wantedSession, wantedHarness);
+            toast("Could not open this session in Agent Harness; opening its Web UI.");
+            try {
+              return await openNative(wantedSession, wantedHarness);
+            } catch (nativeError) {
+              showEmpty(`Could not open ${wantedHarness} session ${wantedSession}: ${errorText(nativeError)}`);
+              return;
+            }
           }
           showEmpty(`Could not open ${wantedHarness} session ${wantedSession}: ${errorText(error)}`);
           return;
@@ -1774,7 +2119,12 @@
         || harnesses.find((entry) => entry.web?.mount && entry.web?.handoff)?.id;
       const fallbackEntry = harnesses.find((entry) => entry.id === fallback);
       if (fallbackEntry?.web?.mount) {
-        return openNative(wantedSession, fallbackEntry.id);
+        try {
+          return await openNative(wantedSession, fallbackEntry.id);
+        } catch (error) {
+          showEmpty(`Could not open session ${wantedSession}: ${errorText(error)}`);
+          return;
+        }
       }
       showEmpty(`Session ${wantedSession} is not indexed on this machine.`);
       return;
@@ -1788,5 +2138,16 @@
       if (candidate) return selectSession(candidate);
     }
     showEmpty("Start a conversation with a configured harness.");
+  }
+
+  window.orqella.ready(async (ctx) => {
+    context = ctx;
+    if (explicitWorkspacePath()) return initWorkspace();
+    const startup = await loadStartup();
+    if (!startup || startup.kind === "orqella" || !startup.harness) return initWorkspace();
+    showStartupShell();
+    if (startup.kind === "tui") return initEmbeddedStartup(startup);
+    if (startup.kind === "web") return initWebStartup(startup);
+    return initWorkspace();
   });
 })();

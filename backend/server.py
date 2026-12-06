@@ -152,6 +152,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(200, {"ok": True})
             if path == "/api/registry":
                 return self.send_json(200, manager.registry_value())
+            if path == "/api/startup":
+                return self.send_json(200, manager.startup())
+            if path == "/api/embedded":
+                return self.send_json(200, manager.embedded.status())
             if path == "/api/harnesses":
                 return self.send_json(200, manager.harnesses())
             if path == "/api/sessions":
@@ -213,6 +217,21 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/registry/probe":
                 harness_id = str(body.get("id") or "")
                 return self.send_json(200, manager.probe(harness_id))
+            if path == "/api/embedded/start":
+                return self.send_json(
+                    200,
+                    manager.embedded.start(
+                        str(body.get("harness") or ""),
+                        str(body.get("cwd") or ""),
+                        body.get("cols"),
+                        body.get("rows"),
+                    ),
+                )
+            if path == "/api/embedded/close":
+                return self.send_json(
+                    200,
+                    {"closed": manager.embedded.close(str(body.get("harness") or ""))},
+                )
             if path == "/api/sessions/forget":
                 return self.send_json(
                     200,
@@ -345,11 +364,18 @@ class Handler(BaseHTTPRequestHandler):
         upgrade = (self.headers.get("Upgrade") or "").lower()
         if not key or upgrade != "websocket":
             return self.send_json(400, {"error": "websocket upgrade required"})
-        session_id = path[len("/ws/sessions/"):] if path.startswith("/ws/sessions/") else ""
-        try:
-            manager.get(session_id)
-        except KeyError:
-            return self.send_json(404, {"error": "session not found"})
+        embedded_session = None
+        if path.startswith("/ws/embedded/"):
+            session_id = path[len("/ws/embedded/"):]
+            embedded_session = manager.embedded.get(session_id)
+            if not embedded_session:
+                return self.send_json(404, {"error": "embedded terminal not found"})
+        else:
+            session_id = path[len("/ws/sessions/"):] if path.startswith("/ws/sessions/") else ""
+            try:
+                manager.get(session_id)
+            except KeyError:
+                return self.send_json(404, {"error": "session not found"})
         accept = base64.b64encode(hashlib.sha1((key + WS_GUID).encode()).digest()).decode()
         self.send_response(101, "Switching Protocols")
         self.send_header("Upgrade", "websocket")
@@ -358,7 +384,10 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.flush()
         try:
-            self.stream_events(session_id, (query.get("since") or ["0"])[0])
+            if embedded_session:
+                self.stream_embedded(embedded_session)
+            else:
+                self.stream_events(session_id, (query.get("since") or ["0"])[0])
         except (OSError, ValueError):
             pass
         finally:
@@ -410,6 +439,54 @@ class Handler(BaseHTTPRequestHandler):
                 last = max(last, int(event.get("seq") or 0))
         finally:
             manager.unsubscribe(session_id, subscriber)
+
+    def stream_embedded(self, session):
+        client = session.attach()
+        try:
+            stop = threading.Event()
+
+            def drain():
+                while not stop.is_set():
+                    opcode, payload = ws_read(self.connection)
+                    if opcode is None or opcode == 8:
+                        stop.set()
+                        return
+                    if opcode == 9:
+                        try:
+                            ws_send(self.connection, payload, opcode=10)
+                        except OSError:
+                            stop.set()
+                            return
+                        continue
+                    if opcode not in (1, 2):
+                        continue
+                    try:
+                        message = json.loads(payload.decode("utf-8", "replace"))
+                    except (json.JSONDecodeError, UnicodeDecodeError):
+                        continue
+                    if not isinstance(message, dict):
+                        continue
+                    if message.get("type") == "input":
+                        session.write(str(message.get("data") or ""))
+                    elif message.get("type") == "resize":
+                        session.resize(message.get("cols"), message.get("rows"))
+
+            threading.Thread(target=drain, name=f"embed-{session.id}", daemon=True).start()
+            while not stop.is_set():
+                try:
+                    kind, value = client.queue.get(timeout=25)
+                except queue.Empty:
+                    try:
+                        ws_send(self.connection, b"", opcode=9)
+                    except OSError:
+                        return
+                    continue
+                if kind == "data":
+                    ws_send(self.connection, value, opcode=2)
+                else:
+                    ws_send(self.connection, json.dumps(value))
+        finally:
+            session.detach(client)
 
 
 def list_directories(path):

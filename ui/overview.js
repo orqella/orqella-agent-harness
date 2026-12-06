@@ -40,10 +40,6 @@
     $("harness").disabled = value;
   };
 
-  function updateNativeButton() {
-    $("native").hidden = !selectedEntry().web?.mount;
-  }
-
   function renderHarnessSelect() {
     const choices = registry.harnesses.filter((entry) => entry.enabled !== false);
     $("harness").innerHTML = choices.map((entry) => {
@@ -52,7 +48,6 @@
       return `<option value="${H.escapeHtml(entry.id)}">${H.escapeHtml(entry.label + suffix)}</option>`;
     }).join("");
     $("harness").value = selected;
-    updateNativeButton();
   }
 
   function selectedEntry() {
@@ -69,7 +64,6 @@
       entry.installed === false ? "bad" : "",
     );
     await loadCwd();
-    updateNativeButton();
     setBusy(false);
   }
 
@@ -185,27 +179,6 @@
     }
   }
 
-  async function openNative() {
-    const entry = selectedEntry();
-    const web = entry.web;
-    if (!web?.mount) return feedback("This harness has no web workspace.", "bad");
-    try {
-      let status = await backend(`/api/native/status?harness=${encodeURIComponent(entry.id)}`);
-      if (!status.available) throw new Error(status.error || "No web workspace is configured.");
-      if (!status.running) status = await backend("/api/native/start", "POST", { harness: entry.id });
-      if (!status.running && status.error) throw new Error(status.error);
-      let token = "";
-      if (web.handoff) {
-        const pair = await backend("/api/native/pair", "POST", { harness: entry.id });
-        token = pair?.auth_token || "";
-      }
-      const path = token ? `/?auth_token=${encodeURIComponent(token)}` : "/";
-      await window.orqella.call("app.open", { mount: web.mount, node: node(), path });
-    } catch (error) {
-      feedback(error.message || "Could not open the native workspace", "bad");
-    }
-  }
-
   async function openWorkspace() {
     const query = `/?harness=${encodeURIComponent(selected)}${cwd ? `&cwd=${encodeURIComponent(cwd)}` : ""}`;
     await window.orqella.call("module.open", { path: query });
@@ -260,7 +233,6 @@
       await loadSessions(true);
     };
     $("open").onclick = () => openWorkspace();
-    $("native").onclick = () => openNative();
     $("chooseCwd").onclick = () => chooseCwd();
     $("launch").onsubmit = startSession;
     $("prompt").addEventListener("keydown", (event) => {

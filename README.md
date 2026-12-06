@@ -22,10 +22,12 @@ streamed messages and tool activity, approvals, plans, diffs, terminals, and
 per-session model and mode controls. The workspace header shows the active
 model for the open session.
 
-OpenCode, Claude Code, Codex, Gemini CLI, and other ACP agents run through the
-Agent Client Protocol. Any harness with a web frontend can expose an **Open
-native workspace** action; OpenCode is a built-in example. Custom commands can
-be registered as one-shot harnesses.
+OpenCode, Claude Code, Codex, Gemini CLI, GitHub Copilot CLI, and other ACP
+agents run through the Agent Client Protocol. Any harness with a web frontend
+can expose a **Web UI** startup destination; any harness with an interactive
+terminal command can expose a **TUI** destination that opens in the Terminal
+module. OpenCode is a built-in example of both. Custom commands can be
+registered as one-shot harnesses.
 
 ## Install
 
@@ -37,16 +39,19 @@ Review the permission sheet in **Settings → Modules**, then use
 **Settings → Agents** to review or add agents.
 
 The module requires Python 3.9+ for its sidecar. It runs unsandboxed because it
-spawns harnesses and reads their local configuration.
+spawns harnesses and reads their local configuration. The embedded TUI uses the
+standard PTY on Linux/macOS and installs `pywinpty` from
+`backend/requirements.txt` on Windows.
 
 ## Requirements per harness
 
 | Harness | Requirement |
 | --- | --- |
-| OpenCode | `opencode` on `PATH` and its managed background service. Sessions use that service so the module and the native app share live conversations; the native workspace also needs an `opencode` proxy mount. |
+| OpenCode | `opencode` on `PATH` and its managed background service. Sessions use that service so the module and the native app share live conversations; the Web UI destination also needs an `opencode` proxy mount. |
 | Claude Code | `claude-agent-acp` on `PATH`, or enable the npx adapter fallback. Sign in with `claude` first. |
 | Codex CLI | `codex-acp` on `PATH`, or enable the npx adapter fallback. Sign in with `codex login`. |
 | Gemini CLI | `gemini` on `PATH` (the module runs `gemini --acp`). Sign in with `gemini`. |
+| GitHub Copilot CLI | `copilot` on `PATH` (the module runs `copilot --acp`). Sign in with `copilot`. |
 | Custom | Any command. Use `{prompt}` in an argument, or the prompt is appended. |
 
 Adapter fallbacks use the package's documented `npx` command. They require
@@ -123,10 +128,24 @@ is still running finishes first, then refreshes. Sending while a harness is work
 harness supports it; if it rejects the prompt, the error is shown and the
 prompt is kept.
 
-**Open native workspace** opens the web frontend configured on the harness entry.
-A harness with a `web` mount gets this action; the optional handoff driver
-handles startup and authentication. The workspace is independent of the
-conversation, so a harness's own newer features stay reachable. OpenCode is a
+The startup destination lives in the Agent Harness module settings page. It
+chooses what a visit to Agent Harness from the sidebar opens:
+
+- **Orqella Agent Harness** (the default) keeps the conversation workspace.
+- **<harness> Web UI** opens the harness's configured web frontend through
+  `app.open`. A harness with a `web` mount gets this option; the optional
+  handoff driver handles startup and authentication.
+- **<harness> TUI** opens the interactive harness command inside the Agent
+  Harness page in a dedicated embedded terminal. It has no tabs and is separate
+  from the Terminal module's tabbed page and sessions. The Orqella conversation
+  workspace is not loaded while a non-Orqella destination is active; use
+  **Orqella workspace** to load it on demand.
+
+Options are derived from the enabled harness registry, so a custom harness
+gets a TUI destination as soon as it has a terminal command. Conversation deep
+links and Orqella's own hooks always open in the Orqella workspace, regardless
+of the startup destination. The workspace is independent of the conversation,
+so a harness's own newer features stay reachable; OpenCode's Web UI is a
 built-in example, not a special case.
 
 ## Overview card
@@ -138,31 +157,32 @@ card creates it through the same session API and opens the workspace.
 
 ## Configuration
 
-Agent configuration has two homes:
+Agent configuration has two clean homes:
 
-1. **Settings → Agents** is the primary surface. It contains the daemon's
+1. **Settings → Modules → Agent Harness** is the module's own settings page. It
+   contains the startup destination plus the module's lifecycle, permissions,
+   repository, and sidecar details.
+2. **Settings → Agents** is the shell's agent surface. It contains the daemon's
    headless default, the default for new conversations, workspace behavior
    (overview button, adapter fallback, concurrent sessions, transcript
-   retention), and the embedded agent registry.
-2. **Settings → Modules → Agent Harness** keeps the module's lifecycle,
-   permissions, repository, and sidecar details. Agent settings are managed in
-   **Settings → Agents**.
+   retention), and the agent registry.
 
 The **agent registry** is the list of agents available in the workspace. Add,
 edit, disable, or probe agents there. Built-ins keep their protocol kind. Each
 entry has a label, command, arguments, environment, login hint, transport,
-optional npx fallback, and an optional **web workspace** (mount, URL, session
-path, and handoff driver). **ACP over stdio** is the normal transport. **Shared
-service API** uses the harness's managed HTTP service instead, so its own
-clients and this module see the same live session. Filesystem and terminal
-delegation are toggled per harness.
+optional npx fallback, an optional **web workspace** (mount, URL, session path,
+and handoff driver), and an optional **terminal workspace** command for TUI
+startup. **ACP over stdio** is the normal transport. **Shared service API** uses
+the harness's managed HTTP service instead, so its own clients and this module
+see the same live session. Filesystem and terminal delegation are toggled per
+harness.
 
 The registry is embedded in Settings → Agents and scrolls inside its card.
 
-The registry is stored in the module's `data/harnesses.json`. Harness
-credentials are never stored there; each harness uses its own login and config
-files. The registry's default agent is the default for new conversations and
-the overview card.
+The registry is stored in the module's `data/harnesses.json`, including the
+startup destination. Harness credentials are never stored there; each harness
+uses its own login and config files. The registry's default agent is the default
+for new conversations and the overview card.
 
 ### Orqella MCP tools
 
@@ -188,7 +208,8 @@ the harness installs one service-wide entry named `orqella-harness` in the
 running OpenCode service. That entry is also visible to native OpenCode
 sessions until the service restarts. Turning the setting off and restarting the
 harness sidecar removes it when the service is reachable; ACP harnesses
-(Claude Code, Codex, Gemini, custom ACP) receive the server per session instead. See
+(Claude Code, Codex, Gemini, Copilot, custom ACP) receive the server per
+session instead. See
 [`docs/MCP.md`](https://github.com/orqella/orqella/blob/main/docs/MCP.md) for
 the tool surface and the gateway's security model.
 
@@ -198,10 +219,12 @@ the tool surface and the gateway's security model.
 | --- | --- |
 | `backend` | The sidecar manages harness processes and sessions. |
 | `storage` | Remembers the selected harness, folder, and per-device preferences. |
-| `app.open` | Opens a harness web workspace when requested. |
+| `app.open` | Opens a harness Web UI startup destination when requested. |
 | `fs.pick` | Opens the shell folder picker for a session workspace. |
 
 `backend` is sensitive and requires the unsandboxed-sidecar acknowledgment.
+TUI startup destinations run as a separate PTY owned by this module's sidecar;
+they do not share sessions, tabs, or storage with the Terminal module.
 
 ## Security and data
 
@@ -233,21 +256,28 @@ The module accepts:
   sessions started by Orqella's Build page. OpenCode sessions are rendered here
   rather than sent to the native app.
 - An OpenCode session id without a `cwd`, or one the harness cannot load, opens
-  the native workspace at that session as a fallback.
+  the harness Web UI at that session as a fallback.
+- A visit from the sidebar uses the configured startup destination. The
+  Orqella conversation workspace is not loaded for Web UI or TUI destinations.
+- Any `session`, `harness`, or `cwd` parameter, or `stay=1`, keeps the visit in
+  the Orqella workspace so `conversation.open`, Build, and other hooks never
+  lose their conversation.
 
 Orqella's `conversation.open` hook uses these paths by default for the OpenCode,
-Codex, Claude, Gemini, and custom presets.
+Codex, Claude, Gemini, Copilot, and custom presets.
 
 ## Development
 
 ```bash
 python3 -m unittest discover -s backend -p 'test_*.py'
+node --test ui/test_common.js
 orqella module check .
 ```
 
 Tests use a deterministic mock ACP agent and cover registry validation, ACP
 framing and streaming, approvals, filesystem and terminal delegation, resume,
-WebSocket framing, HTTP routing, and directory listings. See `AGENTS.md` for the
+WebSocket framing, HTTP routing, and directory listings. `ui/test_common.js`
+covers startup destinations and deep-link routing. See `AGENTS.md` for the
 module contracts and `backend/tests/mock_acp_agent.py` for the fixture.
 
 ## Troubleshooting
@@ -256,9 +286,12 @@ module contracts and `backend/tests/mock_acp_agent.py` for the fixture.
   adapter, or enable the npx fallback.
 - **Login required:** the harness reports `auth_required`. Run the harness once
   in a terminal using its login hint, then retry.
-- **Native workspace fails:** confirm the harness web URL is reachable and its
+- **Web UI destination fails:** confirm the harness web URL is reachable and its
   proxy mount is configured with a host. For OpenCode, also confirm its service
   is running.
+- **TUI destination fails:** confirm the harness's terminal command is on `PATH`
+  and that the selected folder still exists. The embedded terminal shows the
+  startup error, and **Orqella workspace** is always available.
 - **History looks stale:** opening the session reloads it when the harness
   reports newer activity than the stored transcript. If the harness cannot
   replay history, the previous transcript remains. Start a new session if the

@@ -4,6 +4,32 @@ html, body { height: 100%; }
 body { margin: 0; background: var(--bg); color: var(--ink); font-family: var(--font-sans); }
 
 .harness { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+.harness[hidden], .startup-shell[hidden] { display: none !important; }
+.startup-shell { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+.startup-shell-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 14px; border-bottom: 1px solid var(--line); }
+.startup-shell-heading { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; flex-wrap: nowrap; }
+.startup-shell-heading h1 { margin: 0; font-size: 16px; line-height: 1.25; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.startup-shell-heading .eyebrow { display: none; }
+.startup-shell-heading .chip { flex: 0 0 auto; }
+.startup-shell-actions { justify-content: flex-end; }
+.startup-stage { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.startup-terminal { flex: 1; min-height: 0; padding: 8px 10px; }
+.startup-terminal .xterm { height: 100%; }
+.startup-terminal .xterm-viewport { background: transparent !important; }
+.startup-message { margin: auto; max-width: 620px; padding: 28px 22px; text-align: center; }
+.startup-message .eyebrow { margin: 0; }
+.startup-message h2 { margin: 6px 0 8px; }
+.startup-message .row { justify-content: center; margin-top: 12px; }
+.startup-keybar { display: none; gap: 5px; padding: 6px 8px calc(6px + env(safe-area-inset-bottom)); border-top: 1px solid var(--line); overflow-x: auto; }
+.startup-keybar button { flex: 0 0 auto; min-width: 36px; height: 34px; padding: 0 9px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--ink); font: inherit; font-size: 12px; cursor: pointer; }
+.startup-keybar button.pressed { border-color: var(--accent); color: var(--accent); }
+@media (max-width: 760px) {
+  .startup-keybar { display: flex; }
+  .startup-shell-bar { padding: 6px 10px; gap: 8px; }
+  .startup-shell-heading { gap: 6px; }
+  .startup-shell-heading h1 { font-size: 15px; }
+  .startup-terminal { padding: 4px 5px 0; }
+}
 .mobile-only { display: none; }
 .rail-backdrop { position: fixed; inset: 0; z-index: 34; background: rgba(0, 0, 0, .48); }
 .rail-backdrop[hidden] { display: none !important; }

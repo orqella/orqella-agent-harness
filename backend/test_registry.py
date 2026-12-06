@@ -12,9 +12,90 @@ class RegistryTests(unittest.TestCase):
     def test_default_registry_is_normalized(self):
         value = registry.normalize(registry.default_registry())
         ids = [entry["id"] for entry in value["harnesses"]]
-        self.assertEqual(ids, ["opencode", "claude", "codex", "gemini", "custom"])
+        self.assertEqual(ids, ["opencode", "claude", "codex", "gemini", "copilot", "custom"])
         self.assertEqual(value["default"], "opencode")
+        self.assertEqual(value["landing"], "orqella")
         self.assertEqual(value["harnesses"][0]["kind"], "acp")
+
+    def test_builtin_harnesses_expose_web_and_terminal_destinations(self):
+        value = registry.normalize(registry.default_registry())
+        opencode = next(entry for entry in value["harnesses"] if entry["id"] == "opencode")
+        copilot = next(entry for entry in value["harnesses"] if entry["id"] == "copilot")
+        self.assertEqual(opencode["tui"], {"command": "opencode", "args": []})
+        self.assertEqual(copilot["args"], ["--acp"])
+        self.assertEqual(copilot["tui"]["command"], "copilot")
+        self.assertIsNone(copilot["web"])
+
+    def test_landing_accepts_only_available_destinations(self):
+        registry_value = registry.normalize(
+            {
+                "landing": "opencode:web",
+                "harnesses": [
+                    {
+                        "id": "opencode",
+                        "kind": "acp",
+                        "command": "opencode",
+                        "args": ["acp"],
+                        "tui": {"command": "opencode", "args": []},
+                    },
+                ],
+            }
+        )
+        self.assertEqual(registry_value["landing"], "opencode:web")
+        registry_value["landing"] = "opencode:tui"
+        self.assertEqual(registry.normalize(registry_value)["landing"], "opencode:tui")
+        for landing in ("opencode:desktop", "missing:tui", "opencode", ""):
+            value = dict(registry_value, landing=landing)
+            self.assertEqual(registry.normalize(value)["landing"], "orqella")
+
+    def test_disabled_harness_cannot_be_a_landing(self):
+        value = registry.normalize(
+            {
+                "landing": "opencode:tui",
+                "harnesses": [
+                    {
+                        "id": "opencode",
+                        "kind": "acp",
+                        "command": "opencode",
+                        "enabled": False,
+                        "tui": {"command": "opencode"},
+                    },
+                ],
+            }
+        )
+        self.assertEqual(value["landing"], "orqella")
+
+    def test_missing_builtins_are_appended_for_older_registries(self):
+        value = registry.normalize(
+            {
+                "default": "mine",
+                "harnesses": [{"id": "mine", "command": "my-agent"}],
+            }
+        )
+        ids = [entry["id"] for entry in value["harnesses"]]
+        self.assertEqual(ids[0], "mine")
+        self.assertIn("opencode", ids)
+        self.assertIn("copilot", ids)
+        self.assertEqual(value["default"], "mine")
+        self.assertEqual(value["landing"], "orqella")
+
+    def test_tui_normalization_and_opt_out(self):
+        value = registry.normalize(
+            {
+                "harnesses": [
+                    {"id": "one", "command": "one", "tui": "one-tui"},
+                    {"id": "two", "command": "two", "tui": None},
+                ]
+            }
+        )
+        one = next(entry for entry in value["harnesses"] if entry["id"] == "one")
+        two = next(entry for entry in value["harnesses"] if entry["id"] == "two")
+        self.assertEqual(one["tui"], {"command": "one-tui", "args": []})
+        self.assertIsNone(two["tui"])
+        with self.assertRaisesRegex(registry.RegistryError, "tui args"):
+            registry.normalize(
+                {"harnesses": [{"id": "bad", "command": "bad", "tui": {"command": "bad", "args": [1]}}]}
+            )
 
     def test_opencode_is_a_normal_acp_harness(self):
         value = registry.normalize(registry.default_registry())

@@ -18,4 +18,5 @@ jobs:
         with:
           python-version: "3.12"
       - run: python3 backend/test_server.py
-      - run: node --check ui/app.js && node --check ui/overview.js
+      - run: node --test ui/test_common.js
+      - run: node --check ui/app.js && node --check ui/overview.js && node --check ui/settings.js

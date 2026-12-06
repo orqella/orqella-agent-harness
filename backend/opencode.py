@@ -1,9 +1,9 @@
-"""OpenCode native workspace helper.
+"""OpenCode web-workspace helper.
 
 OpenCode owns its service and credentials. The module uses that service as the
 session transport, so prompts are shared with every OpenCode client. This file
 holds the service discovery, credentials, activity hint, and the pairing token
-used by the explicit "Open native workspace" action.
+used by the Web UI startup destination and deep-link fallback.
 """
 import base64
 import json

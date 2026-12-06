@@ -1,0 +1,3 @@
+# The embedded harness terminal uses the standard pty module on Linux/macOS.
+# Windows uses ConPTY through pywinpty.
+pywinpty>=2.0.13,<3; sys_platform == "win32"

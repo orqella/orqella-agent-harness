@@ -9,7 +9,42 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <main class="harness" id="harness">
+  <section class="startup-shell" id="startupShell" hidden>
+    <header class="startup-shell-bar">
+      <div class="startup-shell-heading">
+        <p class="eyebrow">Agent Harness</p>
+        <h1 id="startupTitle">Terminal</h1>
+        <span class="chip" id="startupChip">idle</span>
+      </div>
+      <div class="row wrap startup-shell-actions">
+        <button class="button ghost small-button" id="startupRestart" type="button" hidden>Restart</button>
+        <button class="button ghost small-button" id="startupWorkspace" type="button">Orqella workspace</button>
+      </div>
+    </header>
+    <div class="startup-stage" id="startupStage">
+      <div class="startup-terminal" id="startupTerminal" hidden></div>
+      <div class="startup-message" id="startupMessage">
+        <p class="eyebrow" id="startupMessageEyebrow">Startup destination</p>
+        <h2 id="startupMessageTitle">Loading…</h2>
+        <p class="small muted" id="startupMessageText"></p>
+        <div class="row wrap" id="startupMessageActions">
+          <button class="button" id="startupOpen" type="button" hidden>Open again</button>
+        </div>
+      </div>
+      <div class="startup-keybar" id="startupKeybar" hidden>
+        <button type="button" data-embed-key="esc">Esc</button>
+        <button type="button" data-embed-key="tab">Tab</button>
+        <button type="button" data-embed-key="ctrl" id="embedCtrl">Ctrl</button>
+        <button type="button" data-embed-key="up">↑</button>
+        <button type="button" data-embed-key="down">↓</button>
+        <button type="button" data-embed-key="left">←</button>
+        <button type="button" data-embed-key="right">→</button>
+        <button type="button" data-embed-key="keyboard" id="embedKeyboard">⌨</button>
+      </div>
+    </div>
+  </section>
+
+  <main class="harness" id="harness" hidden>
     <header class="harness-bar">
       <div class="harness-heading">
         <p class="eyebrow">Agent harness</p>
@@ -33,7 +68,6 @@
         <p class="small muted rail-note" id="railNote"></p>
         <div class="rail-actions">
           <button class="button small-button" id="railNew" type="button">New session</button>
-          <button class="button ghost small-button" id="railNative" type="button" hidden>Open native workspace</button>
           <button class="button ghost small-button" id="railRefresh" type="button">Refresh sessions</button>
         </div>
       </aside>

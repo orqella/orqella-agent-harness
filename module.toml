@@ -1,9 +1,9 @@
 schema = 1
 id = "agent-harness"
 name = "Agent Harness"
-version = "0.1.4"
+version = "0.2.0"
 api_version = "1"
-description = "A configurable workspace for coding-agent harnesses such as OpenCode, Claude Code, Codex, and Gemini."
+description = "A configurable workspace for coding-agent harnesses such as OpenCode, Claude Code, Codex, Gemini, and GitHub Copilot."
 entry = "ui/index.html"
 overview = "ui/overview.html"
 settings = "ui/settings.html"
@@ -24,6 +24,7 @@ command = ["python3", "backend/server.py"]
 health_path = "/health"
 ready_timeout_ms = 15000
 python = ">=3.9"
+requirements = "backend/requirements.txt"
 sandbox = false
 
 [[config.fields]]

@@ -200,6 +200,10 @@ class HttpTests(unittest.TestCase):
                         "kind": "acp",
                         "command": sys.executable,
                         "args": [MOCK_AGENT],
+                        "tui": {
+                            "command": sys.executable,
+                            "args": ["-c", "print('embedded-http'); import time; time.sleep(0.2)"],
+                        },
                         "delegate_fs": True,
                         "delegate_terminal": True,
                         "enabled": True,
@@ -248,9 +252,56 @@ class HttpTests(unittest.TestCase):
         status, body = self.request("GET", "/api/registry")
         self.assertEqual(status, 200)
         self.assertEqual(body["default"], "mock")
+        self.assertEqual(body["landing"], "orqella")
         status, body = self.request("GET", "/api/harnesses")
         self.assertEqual(status, 200)
         self.assertEqual(body["harnesses"][0]["id"], "mock")
+
+    def test_registry_landing_and_tui_round_trip(self):
+        status, body = self.request("GET", "/api/registry")
+        self.assertEqual(status, 200)
+        harnesses = body["harnesses"]
+        mock = next(entry for entry in harnesses if entry["id"] == "mock")
+        mock["tui"] = {"command": "my-agent-tui", "args": ["--resume"]}
+        status, saved = self.request(
+            "PUT",
+            "/api/registry",
+            {"version": 1, "default": "mock", "landing": "mock:tui", "harnesses": harnesses},
+        )
+        self.assertEqual(status, 200, saved)
+        self.assertEqual(saved["landing"], "mock:tui")
+        self.assertEqual(saved["harnesses"][0]["tui"], {"command": "my-agent-tui", "args": ["--resume"]})
+        status, again = self.request("GET", "/api/registry")
+        self.assertEqual(status, 200)
+        self.assertEqual(again["landing"], "mock:tui")
+
+    def test_startup_and_embedded_terminal(self):
+        status, startup = self.request("GET", "/api/startup")
+        self.assertEqual(status, 200)
+        self.assertEqual(startup["kind"], "orqella")
+        status, registry = self.request("GET", "/api/registry")
+        self.assertEqual(status, 200)
+        registry["landing"] = "mock:tui"
+        status, saved = self.request("PUT", "/api/registry", registry)
+        self.assertEqual(status, 200, saved)
+        status, startup = self.request("GET", "/api/startup")
+        self.assertEqual(status, 200, startup)
+        self.assertEqual(startup["kind"], "tui")
+        self.assertEqual(startup["harness"]["id"], "mock")
+        status, created = self.request(
+            "POST",
+            "/api/embedded/start",
+            {"harness": "mock", "cwd": self.workspace, "cols": 90, "rows": 25},
+        )
+        self.assertEqual(status, 200, created)
+        self.assertTrue(created["created"])
+        session_id = created["session"]["id"]
+        status, listing = self.request("GET", "/api/embedded")
+        self.assertEqual(status, 200)
+        self.assertEqual(listing["sessions"][0]["id"], session_id)
+        status, closed = self.request("POST", "/api/embedded/close", {"harness": "mock"})
+        self.assertEqual(status, 200)
+        self.assertTrue(closed["closed"])
 
     def test_create_list_prompt_and_delete(self):
         status, created = self.request(

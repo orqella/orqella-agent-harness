@@ -1,9 +1,12 @@
 # Agent Harness module
 
 One Orqella module that hosts coding-agent harnesses. OpenCode, Claude Code,
-Codex, Gemini, and other ACP agents all render in the same conversation UI;
-arbitrary commands can run as one-shot `exec` harnesses. OpenCode additionally
-keeps a native-workspace action for features the module does not mirror.
+Codex, Gemini, Copilot, and other ACP agents all render in the same conversation
+UI; arbitrary commands can run as one-shot `exec` harnesses. A harness can also
+declare web and terminal destinations; the startup destination setting chooses
+which one a visit from the sidebar opens. Web destinations use `app.open`; TUI
+destinations render in an embedded PTY owned by this module. Null handling in
+`backend/registry.py` keeps older registry files loadable.
 
 ## Layout
 
@@ -12,9 +15,11 @@ keeps a native-workspace action for features the module does not mirror.
 - `backend/sessions.py` — session index, transcripts, normalized events, the
   ACP host implementation (permissions, filesystem, terminals), and the `exec`
   driver.
+- `backend/embedded.py` — PTYs for the TUI startup destination rendered inside
+  the Agent Harness page. These sessions are separate from the Terminal module.
 - `backend/acp.py` — ACP v1 client (JSON-RPC over stdio), process lifecycle, and
   terminal management.
-- `backend/opencode.py` — the OpenCode native-workspace helper (service URL and
+- `backend/opencode.py` — the OpenCode web-workspace helper (service URL and
   pairing token only). OpenCode sessions run through the ACP driver.
 - `ui/index.html` + `app.js` — conversation workspace.
 - `ui/overview.html` + `overview.js` — harness switcher, prompt launcher, recent
@@ -25,6 +30,25 @@ keeps a native-workspace action for features the module does not mirror.
 
 ## Contracts
 
+- The custom settings page serves two surfaces. When `window.name` is
+  `agent-registry` (Settings → Agents), show only the agent registry. Otherwise
+  (module settings), show only the startup destination and send the loaded
+  harness list back unchanged when saving.
+- The registry owns the startup destination (`landing`) and each harness's
+  optional `web` and `tui` destinations. Keep options derived from the enabled
+  registry rather than hard-coding agent names. Older registries without these
+  fields must keep loading, and missing built-ins are appended.
+- A visit to the page first asks `/api/startup`. When the destination is not
+  Orqella, do not initialize the conversation workspace or load sessions; show
+  the selected Web UI launcher or embedded TUI instead.
+- Never use the startup destination when `session`, `harness`, or `cwd` is
+  present (or `stay=1`): `agent.prompt`, `conversation.open`, Build, and the
+  module's own session links must open the conversation in the Orqella
+  workspace.
+- TUI destinations are embedded PTYs owned by `backend/embedded.py` and rendered
+  by `ui/app.js` in the Agent Harness page. Do not navigate to the Terminal
+  module or share its sessions, tabs, or storage. One embedded TUI per harness,
+  reattached by harness id, and only while it is running.
 - Use `ORQELLA_HOST_HOME` for host paths; `HOME` is the module home. Strip
   `ORQELLA_*` variables from every child process, except the deliberate
   `ORQELLA_BIN`/host-`HOME` handoff for the Orqella MCP server.
@@ -79,8 +103,11 @@ keeps a native-workspace action for features the module does not mirror.
 
 ```bash
 python3 -m unittest discover -s backend -p 'test_*.py'
+node --test ui/test_common.js
 orqella module check .
 ```
 
 Add backend tests under `backend/test_*.py`; the mock ACP agent lives at
-`backend/tests/mock_acp_agent.py`. Run both commands before publishing.
+`backend/tests/mock_acp_agent.py`. `backend/test_embedded.py` covers the
+embedded TUI, and `ui/test_common.js` covers startup-destination and deep-link
+routing. Run both commands before publishing.

@@ -13,6 +13,8 @@ import shutil
 import subprocess
 
 KINDS = ("acp", "exec")
+LANDING_KINDS = ("web", "tui")
+LANDING_DEFAULT = "orqella"
 REGISTRY_VERSION = 1
 ID_CHARS = set("abcdefghijklmnopqrstuvwxyz0123456789-_.")
 
@@ -37,6 +39,7 @@ BUILT_INS = [
             "path": "/server/{server_key}/session/{session}",
             "handoff": "opencode",
         },
+        "tui": {"command": "opencode", "args": []},
         "delegate_fs": True,
         "delegate_terminal": True,
         "builtin": True,
@@ -53,6 +56,7 @@ BUILT_INS = [
             "args": ["-y", "@agentclientprotocol/claude-agent-acp"],
         },
         "login_hint": "Run `claude` in a terminal and sign in.",
+        "tui": {"command": "claude", "args": []},
         "delegate_fs": True,
         "delegate_terminal": True,
         "builtin": True,
@@ -69,6 +73,7 @@ BUILT_INS = [
             "args": ["-y", "@agentclientprotocol/codex-acp"],
         },
         "login_hint": "Run `codex login` in a terminal.",
+        "tui": {"command": "codex", "args": []},
         "delegate_fs": True,
         "delegate_terminal": True,
         "builtin": True,
@@ -81,6 +86,20 @@ BUILT_INS = [
         "args": ["--acp"],
         "env": {},
         "login_hint": "Run `gemini` in a terminal and sign in.",
+        "tui": {"command": "gemini", "args": []},
+        "delegate_fs": True,
+        "delegate_terminal": True,
+        "builtin": True,
+    },
+    {
+        "id": "copilot",
+        "label": "GitHub Copilot CLI",
+        "kind": "acp",
+        "command": "copilot",
+        "args": ["--acp"],
+        "env": {},
+        "login_hint": "Run `copilot` in a terminal and sign in.",
+        "tui": {"command": "copilot", "args": []},
         "delegate_fs": True,
         "delegate_terminal": True,
         "builtin": True,
@@ -104,8 +123,34 @@ def default_registry(default="opencode"):
     return {
         "version": REGISTRY_VERSION,
         "default": default,
+        "landing": LANDING_DEFAULT,
         "harnesses": [dict(entry) for entry in BUILT_INS],
     }
+
+
+def _landing_targets(harnesses):
+    """Return the startup destinations the registry currently supports."""
+    targets = {LANDING_DEFAULT}
+    for entry in harnesses:
+        if entry.get("enabled", True) is False:
+            continue
+        if (entry.get("web") or {}).get("mount"):
+            targets.add(f"{entry['id']}:web")
+        if (entry.get("tui") or {}).get("command"):
+            targets.add(f"{entry['id']}:tui")
+    return targets
+
+
+def _normalize_landing(value, harnesses):
+    landing = str(value or "").strip().lower()
+    if landing in ("", LANDING_DEFAULT):
+        return LANDING_DEFAULT
+    target = landing.split(":", 1)
+    if len(target) != 2 or target[1] not in LANDING_KINDS:
+        return LANDING_DEFAULT
+    if landing not in _landing_targets(harnesses):
+        return LANDING_DEFAULT
+    return landing
 
 
 def normalize(value, default="opencode"):
@@ -113,7 +158,9 @@ def normalize(value, default="opencode"):
 
     Unknown fields are dropped so a malformed or stale document cannot smuggle
     behavior into the sidecar. Built-in ids keep their protocol kind so a user
-    cannot turn OpenCode into an ACP process by editing JSON by hand.
+    cannot turn OpenCode into an ACP process by editing JSON by hand. Missing
+    built-ins are appended so a module update can introduce a new supported
+    harness without dropping the user's registry.
     """
     if not isinstance(value, dict):
         raise RegistryError("registry must be an object")
@@ -129,12 +176,21 @@ def normalize(value, default="opencode"):
             raise RegistryError(f"duplicate harness id `{entry['id']}`")
         seen.add(entry["id"])
         harnesses.append(entry)
-    if not harnesses:
-        harnesses = [dict(entry) for entry in BUILT_INS]
+    for builtin in BUILT_INS:
+        if builtin["id"] in seen:
+            continue
+        entry = _normalize_entry(dict(builtin), builtin_kinds)
+        seen.add(entry["id"])
+        harnesses.append(entry)
     selected = str(value.get("default") or "").strip()
     if selected not in seen:
         selected = harnesses[0]["id"]
-    return {"version": REGISTRY_VERSION, "default": selected, "harnesses": harnesses}
+    return {
+        "version": REGISTRY_VERSION,
+        "default": selected,
+        "landing": _normalize_landing(value.get("landing"), harnesses),
+        "harnesses": harnesses,
+    }
 
 
 def _normalize_entry(raw, builtin_kinds):
@@ -196,6 +252,27 @@ def _normalize_entry(raw, builtin_kinds):
             raise RegistryError(f"harness `{harness_id}` web requires a mount")
         if not web["path"].startswith("/") if web["path"] else False:
             raise RegistryError(f"harness `{harness_id}` web path must start with /")
+    tui = raw.get("tui")
+    if "tui" not in raw and harness_id in builtin_kinds:
+        default = next((item for item in BUILT_INS if item["id"] == harness_id), None)
+        if default and default.get("tui"):
+            tui = dict(default["tui"])
+    if isinstance(tui, str):
+        tui = {"command": tui}
+    if tui is not None:
+        if not isinstance(tui, dict):
+            raise RegistryError(f"harness `{harness_id}` tui must be an object")
+        tui = {
+            "command": str(tui.get("command") or "").strip(),
+            "args": tui.get("args") or [],
+        }
+        if tui["command"]:
+            if not isinstance(tui["args"], list) or not all(
+                isinstance(item, str) for item in tui["args"]
+            ):
+                raise RegistryError(f"harness `{harness_id}` tui args must be strings")
+        else:
+            tui = None
     fallback = raw.get("fallback")
     if fallback is not None:
         if not isinstance(fallback, dict):
@@ -219,6 +296,7 @@ def _normalize_entry(raw, builtin_kinds):
         "fallback": fallback,
         "transport": transport,
         "web": web,
+        "tui": tui,
         "login_hint": str(raw.get("login_hint") or "").strip()[:400],
         "delegate_fs": bool(raw.get("delegate_fs", False)),
         "delegate_terminal": bool(raw.get("delegate_terminal", False)),
@@ -309,6 +387,7 @@ def public_registry(value):
     return {
         "version": value.get("version", REGISTRY_VERSION),
         "default": value.get("default"),
+        "landing": value.get("landing") or LANDING_DEFAULT,
         "harnesses": [
             {
                 "id": entry.get("id"),
@@ -320,6 +399,7 @@ def public_registry(value):
                 "fallback": entry.get("fallback"),
                 "transport": entry.get("transport") or "acp",
                 "web": entry.get("web"),
+                "tui": entry.get("tui"),
                 "login_hint": entry.get("login_hint") or "",
                 "delegate_fs": bool(entry.get("delegate_fs")),
                 "delegate_terminal": bool(entry.get("delegate_terminal")),

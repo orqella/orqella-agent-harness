@@ -10,6 +10,7 @@ import time
 import uuid
 from datetime import datetime, timezone
 
+import embedded as embedded_module
 import opencode_service
 import registry as registry_module
 from acp import AcpConnection, AcpError, AcpUnavailable, Terminal, _within, sanitized_env
@@ -280,6 +281,7 @@ class SessionManager:
         self.lock = threading.RLock()
         self.log_path = self.store.path("sidecar.log")
         self.registry = self._load_registry()
+        self.embedded = embedded_module.EmbeddedTerminals(self)
         self.sessions = {}
         self.events = {}
         self.sequences = {}
@@ -328,6 +330,32 @@ class SessionManager:
     def registry_value(self):
         with self.lock:
             return registry_module.public_registry(self.registry)
+
+    def startup(self):
+        """Describe the configured startup destination without loading sessions."""
+        with self.lock:
+            landing = self.registry.get("landing") or registry_module.LANDING_DEFAULT
+            harness_id, _, kind = landing.partition(":")
+            entry = self.entry(harness_id) if kind else None
+            available = bool(entry) and entry.get("enabled", True) is not False
+            if kind == "web":
+                available = available and bool((entry.get("web") or {}).get("mount"))
+            elif kind == "tui":
+                available = available and bool((entry.get("tui") or {}).get("command"))
+            else:
+                available = False
+            if not available:
+                return {"landing": registry_module.LANDING_DEFAULT, "kind": "orqella", "harness": None}
+            return {
+                "landing": landing,
+                "kind": kind,
+                "harness": {
+                    "id": entry["id"],
+                    "label": entry.get("label") or entry["id"],
+                    "web": entry.get("web"),
+                    "tui": entry.get("tui"),
+                },
+            }
 
     def set_registry(self, value):
         with self.lock:
@@ -2663,6 +2691,10 @@ class SessionManager:
             pass
 
     def close(self):
+        try:
+            self.embedded.close_all()
+        except Exception:  # noqa: BLE001 - shutdown boundary
+            pass
         for connection in list(self.connections.values()):
             try:
                 connection.close()

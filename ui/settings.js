@@ -1,9 +1,22 @@
 (() => {
   const H = window.Harness;
   const $ = (id) => document.getElementById(id);
+  // Settings → Agents embeds this page as the agent registry. The module
+  // settings page embeds it for the startup destination only.
+  const surface = window.name === "agent-registry" ? "agents" : "module";
   let registry = { version: 1, default: "", harnesses: [] };
   let probes = {};
   let context = null;
+
+  function applySurface() {
+    const agents = surface === "agents";
+    $("startupCard").hidden = agents;
+    $("registrySection").hidden = !agents;
+    $("settingsTitle").textContent = agents ? "Agent registry" : "Agent Harness settings";
+    $("settingsIntro").textContent = agents
+      ? "Define the agents available in the workspace. Agents use their own login and configuration; credentials are never stored here. The default for new conversations is set in Settings → Agents."
+      : "Choose what opens when you visit Agent Harness. Agent defaults, workspace behavior, and the agent registry are managed in Settings → Agents.";
+  }
 
   const backend = (path, method = "GET", body) => H.backend(path, method, body);
   const say = (text, kind = "") => {
@@ -26,6 +39,7 @@
   const envText = (env) => Object.entries(env || {}).map(([key, value]) => `${key}=${value}`).join("\n");
 
   function reportRegistry(status = "") {
+    if (surface !== "agents") return;
     try {
       parent.postMessage({
         type: "orqella:agent-registry",
@@ -33,12 +47,54 @@
           .filter((entry) => entry.enabled !== false)
           .map((entry) => ({ id: entry.id, label: entry.label, command: entry.command })),
         default: registry.default || "",
+        landing: registry.landing || H.LANDING_ORQELLA,
         status,
       }, "*");
     } catch (_) { /* not embedded */ }
   }
 
+  function renderLanding() {
+    const select = $("landing");
+    if (!select) return;
+    const options = H.landingOptions(registry);
+    const current = options.some((option) => option.value === registry.landing)
+      ? registry.landing
+      : H.LANDING_ORQELLA;
+    registry.landing = current;
+    select.innerHTML = options
+      .map((option) => `<option value="${H.escapeHtml(option.value)}">${H.escapeHtml(option.label)}</option>`)
+      .join("");
+    select.value = current;
+    select.onchange = () => {
+      registry.landing = select.value;
+      renderLandingHint();
+      say("Startup destination changed. Save settings to apply.", "");
+    };
+    renderLandingHint();
+  }
+
+  function renderLandingHint() {
+    const hint = $("landingHint");
+    if (!hint) return;
+    const target = H.landingTarget(registry, registry.landing);
+    if (!target) {
+      hint.textContent = "The full Orqella conversation workspace loads.";
+      return;
+    }
+    if (target.kind === "web") {
+      hint.textContent = `Opens ${target.entry.label} in its own web app. The Orqella workspace is not loaded.`;
+      return;
+    }
+    hint.textContent = `Opens ${target.entry.label} in an embedded terminal inside Agent Harness. It stays separate from the Terminal page, and the Orqella workspace is not loaded.`;
+  }
+
   function render() {
+    if (surface !== "agents") {
+      $("harnessList").innerHTML = "";
+      renderLanding();
+      requestAnimationFrame(reportHeight);
+      return;
+    }
     $("harnessList").innerHTML = registry.harnesses.map((entry, index) => {
       const probe = probes[entry.id];
       const probeChip = !probe
@@ -80,7 +136,15 @@
               <label><span class="form-label">Session path</span><input class="field mono" data-field="web_path" value="${H.escapeHtml(entry.web?.path || "")}" autocomplete="off" placeholder="/session/{session}"></label>
               <label><span class="form-label">Handoff</span><select class="field" data-field="web_handoff"><option value="" ${!entry.web?.handoff ? "selected" : ""}>None</option><option value="opencode" ${entry.web?.handoff === "opencode" ? "selected" : ""}>Managed service</option></select></label>
             </div>
-            <p class="config-help">A mount adds <b>Open native workspace</b> for this harness. The handoff driver handles any start or authentication step.</p>
+            <p class="config-help">A mount adds a <b>Web UI</b> startup destination for this harness. The handoff driver handles any start or authentication step.</p>
+          </div>
+          <div class="wide tui-fields">
+            <p class="form-label">Terminal workspace</p>
+            <div class="form-grid">
+              <label><span class="form-label">Command</span><input class="field mono" data-field="tui_command" value="${H.escapeHtml(entry.tui?.command || "")}" autocomplete="off" placeholder="opencode"></label>
+              <label class="wide"><span class="form-label">Arguments — one per line</span><textarea class="field" data-field="tui_args" rows="1" spellcheck="false">${H.escapeHtml((entry.tui?.args || []).join("\n"))}</textarea></label>
+            </div>
+            <p class="config-help">Adds a <b>TUI</b> startup destination that opens this command in the embedded terminal inside Agent Harness. Leave blank to hide the option.</p>
           </div>
           ${entry.kind === "acp" ? `<label><span class="form-label">Fallback command</span><input class="field mono" data-field="fallback_command" value="${H.escapeHtml(entry.fallback?.command || "")}" autocomplete="off" placeholder="npx"></label>
           <label class="wide"><span class="form-label">Fallback arguments</span><textarea class="field" data-field="fallback_args" rows="2" spellcheck="false">${H.escapeHtml((entry.fallback?.args || []).join("\n"))}</textarea></label>` : ""}
@@ -123,6 +187,14 @@
   }
 
   function collect() {
+    if (surface !== "agents") {
+      return {
+        version: registry.version || 1,
+        default: registry.default || "",
+        landing: registry.landing || H.LANDING_ORQELLA,
+        harnesses: registry.harnesses,
+      };
+    }
     const harnesses = [];
     $("harnessList").querySelectorAll(".harness-card").forEach((card) => {
       const entry = registry.harnesses[Number(card.dataset.index)];
@@ -151,6 +223,10 @@
             handoff: value("web_handoff"),
           }
         : null;
+      const tuiCommand = value("tui_command").trim();
+      next.tui = tuiCommand
+        ? { command: tuiCommand, args: splitArgs(value("tui_args")) }
+        : null;
       if (entry.kind === "acp") {
         const command = value("fallback_command").trim();
         const args = splitArgs(value("fallback_args"));
@@ -158,11 +234,16 @@
       }
       harnesses.push(next);
     });
-    return {
+    const result = {
       version: registry.version || 1,
       default: registry.default || harnesses[0]?.id || "",
+      landing: registry.landing || H.LANDING_ORQELLA,
       harnesses,
     };
+    if (result.landing !== H.LANDING_ORQELLA && !H.landingTarget(result, result.landing)) {
+      result.landing = H.LANDING_ORQELLA;
+    }
+    return result;
   }
 
   async function save() {
@@ -172,11 +253,11 @@
       probes = {};
       render();
       reportRegistry("saved");
-      say("Registry saved.", "ok");
+      say("Settings saved.", "ok");
       return true;
     } catch (error) {
-      say(error.message || "Could not save the registry.", "bad");
-      try { parent.postMessage({ type: "orqella:agent-registry-error", message: error.message || "Could not save the registry." }, "*"); } catch (_) {}
+      say(error.message || "Could not save the settings.", "bad");
+      try { parent.postMessage({ type: "orqella:agent-registry-error", message: error.message || "Could not save the settings." }, "*"); } catch (_) {}
       return false;
     } finally {
       $("save").disabled = false;
@@ -189,9 +270,9 @@
       registry = await backend("/api/registry");
       render();
       reportRegistry();
-      say("Registry loaded.", "ok");
+      say("Settings loaded.", "ok");
     } catch (error) {
-      say(error.message || "Could not load the registry.", "bad");
+      say(error.message || "Could not load the settings.", "bad");
     } finally {
       $("reload").disabled = false;
     }
@@ -202,6 +283,7 @@
   window.addEventListener("message", (event) => {
     const message = event.data;
     if (!message || message.type !== "orqella:set-agent-default") return;
+    if (surface !== "agents") return;
     const id = String(message.id || "");
     const entry = registry.harnesses.find((item) => item.id === id && item.enabled !== false);
     if (!entry) {
@@ -238,6 +320,7 @@
       delegate_terminal: false,
       builtin: false,
       enabled: true,
+      tui: null,
     });
     $("customId").value = "";
     $("customLabel").value = "";
@@ -270,7 +353,8 @@
 
   window.orqella.ready(async (ctx) => {
     context = ctx;
-    if (ctx.config?.allow_adapter_install) say("Adapter fallback is enabled.", "ok");
+    applySurface();
+    if (surface === "agents" && ctx.config?.allow_adapter_install) say("Adapter fallback is enabled.", "ok");
     await reload();
   });
 })();

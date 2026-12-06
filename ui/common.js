@@ -55,18 +55,59 @@
     return `<pre class="diff-block">${rows.join("\n")}</pre>`;
   };
 
-  const wsUrl = (context, sessionId, since = 0) => {
+  const moduleBase = (context) => {
     const moduleId = context?.module?.id || "agent-harness";
     const parts = location.pathname.split("/").filter(Boolean);
     const index = parts.lastIndexOf(moduleId);
-    const base = index >= 0 ? `/${parts.slice(0, index + 1).join("/")}/` : "/";
-    const url = new URL(`${base}ws/sessions/${encodeURIComponent(sessionId)}`, location.origin);
+    return index >= 0 ? `/${parts.slice(0, index + 1).join("/")}/` : "/";
+  };
+
+  const wsUrl = (context, sessionId, since = 0) => {
+    const url = new URL(`${moduleBase(context)}ws/sessions/${encodeURIComponent(sessionId)}`, location.origin);
     url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
     url.searchParams.set("since", String(since || 0));
     return url.toString();
   };
 
+  const embeddedWsPath = (context, sessionId) =>
+    `${moduleBase(context)}ws/embedded/${encodeURIComponent(sessionId)}`;
+
   const roleLabel = (role) => ({ agent: "Agent", user: "You", thought: "Thinking" }[role] || role);
+
+  const LANDING_ORQELLA = "orqella";
+
+  // A startup destination is either the built-in Orqella workspace, a
+  // harness web frontend ("<id>:web"), or a harness TUI in the Terminal
+  // module ("<id>:tui"). Options are derived from the registry so custom
+  // harnesses participate without hard-coding agent names in the UI.
+  const landingOptions = (registry) => {
+    const options = [{ value: LANDING_ORQELLA, label: "Orqella Agent Harness", kind: "orqella", entry: null }];
+    for (const entry of registry?.harnesses || []) {
+      if (!entry || entry.enabled === false) continue;
+      const label = entry.label || entry.id;
+      if (entry.web?.mount) {
+        options.push({ value: `${entry.id}:web`, label: `${label} Web UI`, kind: "web", entry });
+      }
+      if (entry.tui?.command) {
+        options.push({ value: `${entry.id}:tui`, label: `${label} TUI`, kind: "tui", entry });
+      }
+    }
+    return options;
+  };
+
+  const landingTarget = (registry, value) => {
+    const wanted = String(value || "").trim().toLowerCase();
+    if (!wanted || wanted === LANDING_ORQELLA) return null;
+    return landingOptions(registry).find((option) => option.value === wanted) || null;
+  };
+
+  // Deep links and Orqella's own hooks (agent.prompt / conversation.open,
+  // Build, overview launches) must open the workspace, not the configured
+  // startup destination.
+  const isExplicitWorkspacePath = (search) => {
+    const params = search instanceof URLSearchParams ? search : new URLSearchParams(search || "");
+    return Boolean(params.get("session") || params.get("harness") || params.get("cwd") || params.has("stay"));
+  };
 
   window.Harness = {
     backend,
@@ -76,6 +117,11 @@
     stripAnsi,
     diff,
     wsUrl,
+    embeddedWsPath,
     roleLabel,
+    landingOptions,
+    landingTarget,
+    isExplicitWorkspacePath,
+    LANDING_ORQELLA,
   };
 })();
