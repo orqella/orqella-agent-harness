@@ -5,6 +5,7 @@
   // settings page embeds it for the startup destination only.
   const surface = window.name === "agent-registry" ? "agents" : "module";
   let registry = { version: 1, default: "", harnesses: [] };
+  let loaded = false;
   let probes = {};
   let context = null;
 
@@ -24,7 +25,47 @@
     $("status").className = `small ${kind === "bad" ? "bad" : kind === "ok" ? "ok" : "muted"}`;
   };
 
+  // Build argv directly. Quotes group text; nothing is evaluated by a shell.
+  function parseArgs(text) {
+    const args = [];
+    let quote = "";
+    let word = null; // Distinguish no argument from an explicitly quoted "".
+    for (let i = 0; i < text.length; i++) {
+      const ch = text[i];
+      if (!quote && /\s/.test(ch)) {
+        if (word !== null) args.push(word);
+        word = null;
+        continue;
+      }
+      word ??= "";
+      const next = text[i + 1];
+      // Keep path separators literal unless they escape a delimiter or backslash.
+      const escaped = next === '"' || next === "\\" || (!quote && /['\s]/.test(next));
+      if (ch === "\\" && quote !== "'" && escaped) {
+        word += text[++i];
+      } else if (ch === quote) {
+        quote = "";
+      } else if (!quote && (ch === '"' || ch === "'")) {
+        quote = ch;
+      } else {
+        word += ch;
+      }
+    }
+    if (quote) throw new Error(`Close the ${quote === '"' ? "double" : "single"} quote in Arguments.`);
+    if (word !== null) args.push(word);
+    return args;
+  }
+
+  const argsText = (args) => (args || []).map((arg) =>
+    arg && !/[\s'"\\]/.test(arg) ? arg : `"${arg.replace(/["\\]/g, "\\$&")}"`
+  ).join("\n");
   const splitArgs = (value) => value.split("\n").map((line) => line.trim()).filter(Boolean);
+
+  function delegationFields(entry) {
+    return `<label class="config-check small"><input type="checkbox" data-field="delegate_fs" ${entry.delegate_fs ? "checked" : ""}><span><b>Delegate file access</b><small class="config-help">The harness can read and write files inside the session folder through the module.</small></span></label>
+      <label class="config-check small"><input type="checkbox" data-field="delegate_terminal" ${entry.delegate_terminal ? "checked" : ""}><span><b>Delegate terminal</b><small class="config-help">The harness can run commands inside the session folder. Every command is logged.</small></span></label>`;
+  }
+
   const parseEnv = (value) => {
     const env = {};
     for (const line of value.split("\n")) {
@@ -103,10 +144,10 @@
           ? `<span class="chip ok" title="${H.escapeHtml(probe.command || "")}">installed${probe.version ? " · " + H.escapeHtml(probe.version) : ""}</span>`
           : `<span class="chip bad" title="${H.escapeHtml(probe.error || "")}">not installed</span>`;
       return `<article class="card flat harness-card" data-index="${index}">
-        <div class="row spread">
+        <div class="row spread wrap">
           <div class="row wrap harness-title">
             <label class="config-check small"><input type="checkbox" data-field="enabled" ${entry.enabled !== false ? "checked" : ""}><span><b>${H.escapeHtml(entry.label)}</b></span></label>
-            <span class="chip">${H.escapeHtml(entry.kind)}</span>
+            <span class="chip">${entry.kind === "acp" ? "ACP" : "One-shot command"}</span>
             <span class="chip mono">${H.escapeHtml(entry.id)}</span>
             ${entry.id === registry.default ? `<span class="chip ok">default</span>` : ""}
             ${entry.builtin ? `<span class="chip">built-in</span>` : ""}
@@ -125,7 +166,7 @@
             <option value="opencode" ${entry.transport === "opencode" ? "selected" : ""}>Shared service API</option>
           </select></label>
           <p class="config-help wide">The shared service API uses the harness's managed HTTP service, so sessions are live in the harness's own clients too.</p>` : ""}
-          <label class="wide"><span class="form-label">Arguments — one per line</span><textarea class="field" data-field="args" rows="2" spellcheck="false">${H.escapeHtml((entry.args || []).join("\n"))}</textarea></label>
+          <label class="wide"><span class="form-label">Arguments — separate by spaces or lines, quote values containing spaces</span><textarea class="field" data-field="args" rows="2" spellcheck="false">${H.escapeHtml(argsText(entry.args))}</textarea></label>
           <label class="wide"><span class="form-label">Environment — KEY=VALUE, ${"${VAR}"} reads the daemon environment</span><textarea class="field" data-field="env" rows="2" spellcheck="false">${H.escapeHtml(envText(entry.env))}</textarea></label>
           <label class="wide"><span class="form-label">Login hint</span><input class="field" data-field="login_hint" value="${H.escapeHtml(entry.login_hint || "")}" autocomplete="off"></label>
           <div class="wide web-fields">
@@ -147,12 +188,9 @@
             <p class="config-help">Adds a <b>TUI</b> startup destination that opens this command in the embedded terminal inside Agent Harness. Leave blank to hide the option.</p>
           </div>
           ${entry.kind === "acp" ? `<label><span class="form-label">Fallback command</span><input class="field mono" data-field="fallback_command" value="${H.escapeHtml(entry.fallback?.command || "")}" autocomplete="off" placeholder="npx"></label>
-          <label class="wide"><span class="form-label">Fallback arguments</span><textarea class="field" data-field="fallback_args" rows="2" spellcheck="false">${H.escapeHtml((entry.fallback?.args || []).join("\n"))}</textarea></label>` : ""}
+          <label class="wide"><span class="form-label">Fallback arguments — quote values containing spaces</span><textarea class="field" data-field="fallback_args" rows="2" spellcheck="false">${H.escapeHtml(argsText(entry.fallback?.args))}</textarea></label>` : ""}
         </div>
-        <div class="row wrap harness-flags">
-          <label class="config-check small"><input type="checkbox" data-field="delegate_fs" ${entry.delegate_fs ? "checked" : ""}><span><b>Delegate file access</b><small class="config-help">The harness can read and write files inside the session folder through the module.</small></span></label>
-          <label class="config-check small"><input type="checkbox" data-field="delegate_terminal" ${entry.delegate_terminal ? "checked" : ""}><span><b>Delegate terminal</b><small class="config-help">The harness can run commands inside the session folder. Every command is logged.</small></span></label>
-        </div>
+        ${entry.kind === "acp" ? `<div class="row wrap harness-flags">${delegationFields(entry)}</div>` : ""}
       </article>`;
     }).join("");
     wireRows();
@@ -166,6 +204,7 @@
         button.disabled = true;
         try {
           probes[button.dataset.probe] = await backend("/api/registry/probe", "POST", { id: button.dataset.probe });
+          registry = collect();
           render();
           say(`Probed ${button.dataset.probe}.`, "ok");
         } catch (error) {
@@ -180,13 +219,18 @@
         const entry = registry.harnesses[index];
         if (!entry || entry.builtin) return;
         if (!confirm(`Remove ${entry.label} from the registry?`)) return;
-        registry.harnesses.splice(index, 1);
+        try {
+          registry = collect(index);
+        } catch (error) {
+          say(error.message, "bad");
+          return;
+        }
         render();
       };
     });
   }
 
-  function collect() {
+  function collect(removeIndex) {
     if (surface !== "agents") {
       return {
         version: registry.version || 1,
@@ -197,16 +241,29 @@
     }
     const harnesses = [];
     $("harnessList").querySelectorAll(".harness-card").forEach((card) => {
-      const entry = registry.harnesses[Number(card.dataset.index)];
-      if (!entry) return;
+      const index = Number(card.dataset.index);
+      const entry = registry.harnesses[index];
+      if (!entry || index === removeIndex) return;
       const field = (name) => card.querySelector(`[data-field="${name}"]`);
       const value = (name) => field(name)?.value ?? "";
       const checked = (name) => !!field(name)?.checked;
+      const argv = (name, original) => {
+        const input = field(name);
+        if (input.value === input.defaultValue) return original || [];
+        try {
+          return parseArgs(input.value);
+        } catch (error) {
+          input.setCustomValidity(error.message);
+          input.reportValidity();
+          input.oninput = () => input.setCustomValidity("");
+          throw new Error(`${entry.label}: ${error.message}`);
+        }
+      };
       const next = {
         ...entry,
         label: value("label").trim() || entry.id,
         command: value("command").trim(),
-        args: splitArgs(value("args")),
+        args: argv("args", entry.args),
         env: parseEnv(value("env")),
         login_hint: value("login_hint").trim(),
         delegate_fs: checked("delegate_fs"),
@@ -229,8 +286,7 @@
         : null;
       if (entry.kind === "acp") {
         const command = value("fallback_command").trim();
-        const args = splitArgs(value("fallback_args"));
-        next.fallback = command ? { command, args } : null;
+        next.fallback = command ? { command, args: argv("fallback_args", entry.fallback?.args) } : null;
       }
       harnesses.push(next);
     });
@@ -246,8 +302,13 @@
     return result;
   }
 
+  function setBusy(busy) {
+    $("reload").disabled = busy;
+    $("save").disabled = $("addCustom").disabled = busy || !loaded;
+  }
+
   async function save() {
-    $("save").disabled = true;
+    setBusy(true);
     try {
       registry = await backend("/api/registry", "PUT", collect());
       probes = {};
@@ -260,21 +321,22 @@
       try { parent.postMessage({ type: "orqella:agent-registry-error", message: error.message || "Could not save the settings." }, "*"); } catch (_) {}
       return false;
     } finally {
-      $("save").disabled = false;
+      setBusy(false);
     }
   }
 
   async function reload() {
-    $("reload").disabled = true;
+    setBusy(true);
     try {
       registry = await backend("/api/registry");
       render();
+      loaded = true;
       reportRegistry();
       say("Settings loaded.", "ok");
     } catch (error) {
       say(error.message || "Could not load the settings.", "bad");
     } finally {
-      $("reload").disabled = false;
+      setBusy(false);
     }
   }
 
@@ -292,43 +354,67 @@
     }
     const previous = registry.default;
     registry.default = id;
-    render();
     save().then((ok) => {
       if (ok) return;
       registry.default = previous;
-      render();
       reportRegistry();
     });
   });
-  $("addCustom").onclick = () => {
+
+  function updateCustomKind() {
+    const acp = $("customKind").value === "acp";
+    $("customHelp").textContent = acp
+      ? "Enter the executable for any ACP v1 agent or adapter. Put its startup flags in Arguments. Prompts are sent over stdio."
+      : "Run once per prompt. Use {prompt} in an argument or the prompt is appended. JSON output can include sessionID, session_id, thread_id or conversation_id.";
+    $("customArgs").placeholder = acp ? 'acp --profile "My team"' : "--print {prompt}";
+    $("customDelegation").hidden = !acp;
+    $("customError").hidden = true;
+  }
+
+  $("customDelegation").innerHTML = delegationFields({});
+  $("customKind").onchange = updateCustomKind;
+  updateCustomKind();
+  $("customForm").onsubmit = (event) => {
+    event.preventDefault();
+    const kind = $("customKind").value;
     const id = $("customId").value.trim().toLowerCase();
     const label = $("customLabel").value.trim() || id;
     const command = $("customCommand").value.trim();
-    const args = $("customArgs").value.trim();
-    if (!id || !/^[a-z0-9][a-z0-9._-]*$/.test(id)) return ($("customError").textContent = "Use a lowercase id with letters, digits, dots, dashes, or underscores.", $("customError").hidden = false);
-    if (registry.harnesses.some((entry) => entry.id === id)) return ($("customError").textContent = "That id already exists.", $("customError").hidden = false);
-    if (!command) return ($("customError").textContent = "A command is required.", $("customError").hidden = false);
+    const fail = (message) => {
+      $("customError").textContent = message;
+      $("customError").hidden = false;
+    };
+    if (!/^[a-z0-9][a-z0-9._-]{0,63}$/.test(id)) return fail("Start the ID with a letter or digit. Use only letters, digits, dots, dashes or underscores.");
+    if (registry.harnesses.some((entry) => entry.id === id)) return fail("That ID already exists.");
+    if (!command) return fail("A command is required.");
+    let args;
+    try {
+      args = parseArgs($("customArgs").value);
+      registry = collect();
+    } catch (error) {
+      return fail(error.message);
+    }
+    if (kind === "exec" && !args.length) args.push("{prompt}");
+    const delegates = (name) => kind === "acp" && $("customDelegation").querySelector(`[data-field="${name}"]`).checked;
     registry.harnesses.push({
       id,
       label,
-      kind: "exec",
+      kind,
+      transport: "acp",
       command,
-      args: args ? args.split(/\s+/).filter(Boolean) : ["{prompt}"],
+      args,
       env: {},
       login_hint: "",
-      delegate_fs: false,
-      delegate_terminal: false,
+      delegate_fs: delegates("delegate_fs"),
+      delegate_terminal: delegates("delegate_terminal"),
       builtin: false,
       enabled: true,
       tui: null,
     });
-    $("customId").value = "";
-    $("customLabel").value = "";
-    $("customCommand").value = "";
-    $("customArgs").value = "";
-    $("customError").hidden = true;
+    $("customForm").reset();
+    updateCustomKind();
     render();
-    say("Custom harness added. Save the registry to apply it.", "ok");
+    say(`${label} added. Save settings to apply it.`, "ok");
   };
 
   let heightTimer = null;

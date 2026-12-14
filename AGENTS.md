@@ -19,9 +19,14 @@ destinations render in an embedded PTY owned by this module. Null handling in
   the Agent Harness page. These sessions are separate from the Terminal module.
 - `backend/acp.py` — ACP v1 client (JSON-RPC over stdio), process lifecycle, and
   terminal management.
-- `backend/opencode.py` — the OpenCode web-workspace helper (service URL and
-  pairing token only). OpenCode sessions run through the ACP driver.
-- `ui/index.html` + `app.js` — conversation workspace.
+- `backend/acp_features.py` — connection-scoped routes, child sessions,
+  negotiated v1 features and form validation.
+- `backend/opencode.py` — OpenCode web-workspace helper. The default OpenCode
+  transport uses `backend/opencode_service.py` (managed HTTP and SSE).
+- `backend/turns.py` — hub-owned editable follow-ups and delivery IDs.
+- `backend/transcript.py` — bounded JSONL snapshots, cursors and catch-up.
+- `ui/index.html` + `app.js` — conversation workspace. `timeline.js` renders
+  normalized events; `requests.js` handles live questions and approvals.
 - `ui/overview.html` + `overview.js` — harness switcher, prompt launcher, recent
   sessions.
 - `ui/settings.html` + `settings.js` — agent registry editor, embedded in Settings → Agents.
@@ -77,19 +82,27 @@ destinations render in an embedded PTY owned by this module. Null handling in
 - Existing harness history is discovered through ACP `session/list` and adopted
   on demand. Adopting registers the local row before `session/load` so replayed
   history has a transcript to land in. Never scan harness-specific storage. The
-  rail keeps discovered history under a collapsed section and surfaces a history
-  session only while it is actually running.
+  rail collapses inactive local and discovered conversations into History.
+  Keep the selected session, active work and drafts visible. Search both lists.
 - Delete calls ACP `session/delete` when advertised, removes the local record and
   transcript, and records a tombstone in `data/hidden_sessions.json` so a cached
   `session/list` cannot resurrect the conversation. Deleting history directly
   uses the same tombstone/native-delete path.
-- Thoughts/tools visibility is a client-side view toggle; do not remove events
+- Conversation density controls thought/tool visibility; do not remove events
   from the transcript for it.
+- Route callbacks by live connection and upstream session ID, and address
+  client requests by local session ID. Do not infer support from an agent name.
+  Replay is never an instruction to reopen a permission or form. Reconcile
+  against the authoritative pending list at WebSocket ready.
+- On mobile Enter inserts a newline. Desktop Enter and the submit button
+  queue during a turn. Only explicitly requested, supported steering
+  may change an active turn. Keep pending prompts and attachments out of
+  transcripts until delivery, and never retry ambiguous delivery automatically.
 - Streaming chunks are coalesced before markdown is re-rendered. Rebuilding a
   whole message per delta is quadratic DOM work and can keep a web process at a
   full core; keep the scheduled render path.
-- The composer Hotkeys panel is the shortcut reference. Every row is a button
-  that performs its action, so touch clients are not shown keys they cannot use.
+- The composer Options panel lists actions with shortcut hints on desktop.
+  Every row is a button that performs its action.
 - Historical `status` events are not authoritative. Skip them during transcript
   replay; the session row/WS `ready` event and native activity hint drive the
   header. For managed-service sessions the live session times override the

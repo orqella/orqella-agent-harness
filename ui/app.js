@@ -16,25 +16,28 @@
   let current = null;
   let socket = null;
   let reconnectTimer = null;
+  let disconnected = false;
   let lastSeq = 0;
   let image = null;
-  let blocks = new Map();
-  let toolEls = new Map();
-  let planEntries = [];
-  let streamTurn = 0;
+  const drafts = new Map();
+  const outbox = new Map();
+  const plans = new Map();
+  const files = new Set();
+  let timeline, requests;
+  let selection = 0, navigation = 0, listRequest = 0;
+  let generation = "", before = "";
+  const positions = new Map();
+  let following = true, scrollFrame = 0;
+  let observedStart = null;
+  let queueState = { revision: -1, items: [] };
+  let density = "compact";
   let usage = null;
   let activityTimer = null;
-  let refreshing = false;
   let historyLoading = false;
   const commandCache = new Map();
   let commandItems = [];
   let commandIndex = 0;
-  let commandLoading = false;
-  let bulkExpanded = null;
-  let hideThoughts = false;
-  let hideTools = false;
-  let terminalPolls = new Map();
-  let pendingApprovals = new Map();
+  const commandLoading = new Set();
   let filter = "";
   let statusValue = "idle";
   let historyOpen = false;
@@ -54,11 +57,18 @@
 
   const displayStatus = (session) => {
     if (!session) return "idle";
-    const status = session.status === "detached" ? "idle" : session.status || "idle";
+    const status = session.status || "idle";
     if (status === "waiting" || status === "failed") return status;
     if (session.native_active) return "working";
     return status === "starting" ? "working" : status;
   };
+
+  function preferredSession() {
+    const candidates = sessions.filter(session => !filter || session.harness === filter);
+    return candidates.find(session => displayStatus(session) === "waiting")
+      || candidates.find(session => displayStatus(session) === "working")
+      || candidates[0];
+  }
 
   const modelName = (model) => model?.label || model?.id || "";
   const modelDetail = (model) => {
@@ -85,20 +95,58 @@
     chip.title = `Current model: ${modelTitle(model)}`;
   };
 
+  function renderElapsed() {
+    const active = observedStart !== null && statusValue === "working";
+    $("elapsed").hidden = !active;
+    if (active) {
+      const seconds = Math.floor((performance.now() - observedStart) / 1000);
+      $("elapsed").textContent = seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+    }
+  }
+
+  // Keep this outside the message stream: chunks must still append to the
+  // same last message, and a replay must never recreate a progress indicator.
+  function renderProgress() {
+    const row = $("turnProgress");
+    const working = statusValue === "working";
+    const stalled = disconnected ? "Reconnecting…"
+      : current?.phase === "reconnecting" ? "Reconnecting to agent…"
+      : $("stop").disabled && (working || statusValue === "waiting") ? "Stopping…"
+      : current?.phase === "retrying" ? "Retrying…" : "";
+    const label = working ? stalled || "Working…" : "";
+    if ($("turnLabel").textContent !== label) $("turnLabel").textContent = label;
+    if (!working || stalled) $("turnDetail").textContent = "";
+    $("activity").textContent = working ? "" : stalled || (statusValue === "waiting" ? "Needs your input" : "");
+    if (row.hidden !== !working) {
+      row.hidden = !working;
+      scrollTranscript();
+    }
+  }
+
   const setStatus = (status) => {
     statusValue = status || "idle";
+    renderElapsed();
     const chip = $("statusChip");
     chip.textContent = statusValue;
+    chip.hidden = statusValue === "idle";
     const kind = statusValue === "working" || statusValue === "waiting"
       ? "warn"
       : statusValue === "failed" || statusValue === "detached" ? "bad" : "ok";
     chip.className = `chip ${kind}`;
     const busy = statusValue === "working" || statusValue === "waiting";
-    const canSteer = busy && Boolean(current?.native_active);
+    const readOnly = current?.features?.read_only;
+    const queued = busy || queueState.items.length;
+    $("steer").hidden = !(statusValue === "working" && current?.features?.steer && current.phase !== "reconnecting");
     $("stop").hidden = !busy;
-    $("send").disabled = (!canSteer && busy) || !current || statusValue === "detached";
-    $("prompt").disabled = !current || statusValue === "detached";
-    $("resume").hidden = !current || statusValue !== "detached";
+    $("send").textContent = queued ? "Queue" : "Send";
+    $("sendAction").textContent = queued ? "Queue message" : "Send message";
+    $("send").disabled = $("prompt").disabled = !current || !!readOnly;
+    $("prompt").placeholder = readOnly ? "Read-only history · start a new session to continue"
+      : queued ? "Queue a follow-up…" : "Describe the next step…";
+    $("resume").hidden = !current || (!readOnly && statusValue !== "detached");
+    $("resume").textContent = readOnly ? "New session" : "Resume session";
+    $("attachButton").hidden = !current?.features?.image && !image;
+    renderProgress();
   };
 
   const setTitle = (title) => {
@@ -107,9 +155,12 @@
   };
 
   function openRail() {
+    showDetails(false);
     $("rail").classList.add("open");
     $("railBackdrop").hidden = false;
     $("sessionsButton").setAttribute("aria-expanded", "true");
+    // Other conversations can finish or request input while the drawer is closed.
+    void loadSessions({ keepCurrent: true }).catch(() => {});
   }
 
   function closeRail() {
@@ -124,10 +175,16 @@
   }
 
   const showEmpty = (message) => {
+    ++selection;
+    closeSocket();
+    disconnected = false;
+    timeline.reset();
+    requests.reset();
     current = null;
+    $("deck").hidden = true;
     $("empty").hidden = false;
     $("composer").hidden = true;
-    $("transcript").innerHTML = "";
+    $("messages").replaceChildren();
     $("railNote").textContent = message || "";
     setTitle("Workspace");
     setStatus("idle");
@@ -140,40 +197,44 @@
     const card = document.createElement("article");
     card.className = `card flat toast ${kind}`;
     card.textContent = message;
-    $("transcript").appendChild(card);
-    card.scrollIntoView({ block: "end" });
+    card.setAttribute("role", "status");
+    $("harness").appendChild(card);
     setTimeout(() => card.remove(), kind === "ok" ? 4000 : 12000);
   };
 
   // -- sessions ----------------------------------------------------------
 
   async function loadAll() {
-    registry = await H.backend("/api/registry");
-    const state = await H.backend("/api/harnesses");
-    harnesses = state.harnesses || [];
-    await loadSessions();
+    [registry] = await Promise.all([H.backend("/api/registry"), loadSessions()]);
+    harnesses = registry.harnesses || [];
     renderFilter();
-    void loadDiscovered();
+    void H.backend("/api/harnesses").then(state => {
+      if (state.harnesses) harnesses = state.harnesses;
+    }).catch(() => {});
   }
 
-  async function loadSessions() {
+  async function loadSessions({ keepCurrent = false } = {}) {
+    const token = ++listRequest;
     const result = await H.backend("/api/sessions?limit=100");
+    if (token !== listRequest) return;
     sessions = result.sessions || [];
-    if (current) {
-      const updated = sessions.find((session) => session.id === current.id);
-      if (updated) current = updated;
+    if (keepCurrent && current) {
+      const index = sessions.findIndex(session => session.id === current.id);
+      if (index !== -1) sessions[index] = current;
     }
     renderRail();
-    void pollActivity();
   }
 
   async function pollActivity() {
+    if (!registry.harnesses.some(entry => entry.transport === "opencode" && entry.enabled !== false)) return;
+    const token = selection, seq = lastSeq;
     try {
       const data = await H.backend("/api/native/activity");
       const map = data.sessions || {};
       let changed = false;
       const apply = (session, id) => {
-        if (!session || !id) return;
+        if (!session || !id || !(session.features?.managed || harness(session.harness).transport === "opencode")) return;
+        if (session === current && (token !== selection || seq !== lastSeq)) return;
         const hint = map[id];
         if (!hint) return;
         const active = Boolean(hint.active);
@@ -182,7 +243,7 @@
           if (active) {
             inactiveSince.delete(id);
             status = "working";
-          } else if (session.status === "working") {
+          } else if (session === current && session.status === "working") {
             // Activity includes a short cache, and a prompt sent locally can
             // arrive before the service records it as busy. Require a few
             // inactive polls before overriding a working session; a real turn
@@ -206,7 +267,7 @@
       };
       for (const session of sessions) apply(session, session.harness_session_id);
       for (const session of discovered) apply(session, session.session_id);
-      if (current) apply(current, current.harness_session_id);
+      if (current && !sessions.includes(current)) apply(current, current.harness_session_id);
       if (changed) {
         renderRail();
         if (current) {
@@ -219,23 +280,22 @@
 
   function startActivityPoll() {
     if (activityTimer) return;
+    setInterval(() => {
+      if (observedStart !== null && !document.hidden) renderElapsed();
+    }, 1000);
     pollActivity();
     activityTimer = setInterval(() => {
       if (document.visibilityState !== "hidden") pollActivity();
     }, 5000);
-    document.addEventListener("visibilitychange", () => {
-      if (document.visibilityState === "visible") pollActivity();
-    });
   }
 
   async function loadDiscovered() {
     const token = ++discoverToken;
+    historyOpen = true;
     discovered = [];
+    $("discover").disabled = true;
+    $("discover").textContent = "Looking for history…";
     const targets = harnesses.filter((entry) => entry.kind === "acp" && entry.enabled !== false && entry.installed !== false);
-    if (!targets.length) {
-      renderRail();
-      return;
-    }
     await Promise.allSettled(targets.map(async (entry) => {
       try {
         const result = await H.backend(`/api/sessions/discover?harness=${encodeURIComponent(entry.id)}`);
@@ -250,6 +310,11 @@
         renderRail();
       } catch {}
     }));
+    if (token === discoverToken) {
+      $("discover").disabled = false;
+      $("discover").textContent = "Find agent history";
+      if (!discovered.length) $("railNote").textContent = "No agent history available.";
+    }
   }
 
   function mergedSessions() {
@@ -259,22 +324,9 @@
   }
 
   function applyView() {
-    const transcript = $("transcript");
-    transcript.classList.toggle("hide-thoughts", hideThoughts);
-    transcript.classList.toggle("hide-tools", hideTools);
-    for (const [id, hidden, label] of [
-      ["toggleThoughts", hideThoughts, "thoughts"],
-      ["toggleTools", hideTools, "tool calls"],
-    ]) {
-      const button = $(id);
-      button.classList.toggle("off", hidden);
-      button.setAttribute("aria-pressed", String(hidden));
-      button.title = hidden ? `Show ${label}` : `Hide ${label}`;
-    }
-  }
-
-  async function saveView() {
-    await storage.set("view", { thoughts: hideThoughts, tools: hideTools });
+    $("density").value = density;
+    $("turnDetail").hidden = density === "answer";
+    timeline.setView({ density });
   }
 
   function collapseOptions() {
@@ -283,6 +335,7 @@
   }
 
   function closeOverlays() {
+    showDetails(false);
     if (!$("deleteModal").hidden) {
       finishDelete(false);
       return;
@@ -324,10 +377,10 @@
       ? current.harness === session.harness && current.harness_session_id === session.session_id
       : current.id === session.id);
     const status = displayStatus(session);
-    const chip = discoveredRow && !session.native_active ? "history" : status;
+    const chip = status === "idle" ? (drafts.has(session.id) && !active ? "draft" : "") : status;
     const chipClass = chip === "working" || chip === "waiting"
       ? "warn"
-      : chip === "failed" || chip === "detached" ? "bad" : chip === "history" ? "" : "ok";
+      : chip === "failed" || chip === "detached" ? "bad" : "";
     const attributes = discoveredRow
       ? `data-history="1" data-harness="${H.escapeHtml(session.harness)}" data-harness-session="${H.escapeHtml(session.session_id)}" data-cwd="${H.escapeHtml(session.cwd || "")}" data-title="${H.escapeHtml(session.title || "")}"`
       : `data-session="${H.escapeHtml(session.id)}"`;
@@ -337,7 +390,7 @@
       : `data-delete-local="${H.escapeHtml(session.id)}" data-delete-title="${title}"`;
     return `<div class="session-row-wrap">
       <button type="button" class="session-row${active ? " active" : ""}" ${attributes} title="${title}">
-        <span class="session-row-top"><b>${title}</b><span class="chip ${chipClass}">${H.escapeHtml(chip)}</span></span>
+        <span class="session-row-top"><b>${title}</b>${chip ? `<span class="chip ${chipClass}">${H.escapeHtml(chip)}</span>` : ""}</span>
         <span class="session-row-bottom"><span>${H.escapeHtml(info.label)}</span><span>${H.escapeHtml(H.fmtWhen(session.updated_at))}</span></span>
         <span class="session-row-cwd mono">${H.escapeHtml(session.cwd || "")}</span>
       </button>
@@ -345,44 +398,77 @@
     </div>`;
   }
 
+  function patchRailRows(container, items) {
+    if (!items.length) {
+      container.replaceChildren();
+      return;
+    }
+    const old = new Map([...container.children].map(el => [el.dataset.key, el]));
+    let index = 0;
+    for (const session of items) {
+      const key = session.discovered ? `${session.harness}:${session.session_id}` : session.id;
+      const html = sessionRow(session);
+      let el = old.get(key);
+      if (el?.source !== html) {
+        const template = document.createElement("template");
+        template.innerHTML = html;
+        const fresh = template.content.firstElementChild;
+        fresh.dataset.key = key;
+        fresh.source = html;
+        if (el) el.replaceWith(fresh);
+        el = fresh;
+      }
+      old.delete(key);
+      if (container.children[index] !== el) container.insertBefore(el, container.children[index] || null);
+      index++;
+    }
+    for (const el of old.values()) el.remove();
+  }
+
   function renderRail() {
-    const list = mergedSessions().filter((session) => !filter || session.harness === filter);
+    const term = $("search").value.toLowerCase().trim();
+    const list = mergedSessions().filter(s => (!filter || s.harness === filter) &&
+      (!term || [s.title,s.cwd,s.harness,s.id,s.session_id].join(" ").toLowerCase().includes(term)));
     if (!list.length) {
-      $("sessionList").innerHTML = `<div class="empty small">No sessions yet.</div>`;
+      $("sessionList").innerHTML = `<div class="empty small">${term ? "No matching conversations." : "No sessions yet."}</div>`;
       $("railNote").textContent = "";
       return;
     }
-    // Sessions the user has open stay visible; discovered history collapses so
-    // the rail is not dominated by conversations from another client.
-    const visible = list.filter((session) => !session.discovered || session.native_active);
-    const history = list.filter((session) => session.discovered && !session.native_active);
-    const rows = (items) => items.map(sessionRow).join("");
-    const emptyVisible = history.length ? "No open sessions." : "No sessions yet.";
-    $("sessionList").innerHTML = `
-      <div class="session-group">${visible.length ? rows(visible) : `<div class="empty small">${emptyVisible}</div>`}</div>
-      ${history.length ? `<details class="session-history"${historyOpen ? " open" : ""}>
-        <summary><span>History</span><span class="chip">${history.length}</span></summary>
-        <div class="session-history-list">${rows(history)}</div>
-      </details>` : ""}
-    `;
-    $("sessionList").querySelectorAll("[data-session], [data-history]").forEach((button) => {
-      button.onclick = () => {
-        if (button.dataset.history) {
-          return adoptSession(button.dataset.harness, button.dataset.harnessSession, button.dataset.cwd, button.dataset.title);
-        }
-        return openSessionById(button.dataset.session);
-      };
-    });
-    $("sessionList").querySelectorAll(".session-delete").forEach((button) => {
-      button.onclick = (event) => {
-        event.stopPropagation();
-        return deleteConversation(button);
-      };
-    });
-    const details = $("sessionList").querySelector(".session-history");
-    if (details) details.ontoggle = () => { historyOpen = details.open; };
+    // A local transcript is history too. Search includes it without opening
+    // the disclosure or changing the user's expansion preference.
+    const visible = [], history = [];
+    for (const session of list) {
+      const inUse = session.id && (session.id === current?.id || drafts.has(session.id)
+        || outbox.get(session.id)?.size);
+      if (term || inUse || displayStatus(session) !== "idle") visible.push(session);
+      else history.push(session);
+    }
+    const root = $("sessionList");
+    if (!root.querySelector(".session-group")) root.innerHTML = `
+      <div class="session-group"></div>
+      <details class="session-history"><summary><span>History</span><span class="chip"></span></summary>
+        <div class="session-history-list"></div>
+      </details>`;
+    const group = root.querySelector(".session-group");
+    group.hidden = !visible.length;
+    patchRailRows(group, visible);
+    const details = root.querySelector(".session-history");
+    details.hidden = !history.length;
+    details.open = historyOpen;
+    details.querySelector(".chip").textContent = history.length;
+    const update = () => {
+      const target = details.querySelector(".session-history-list");
+      if (details.open && history.length) patchRailRows(target, history);
+      else target.replaceChildren();
+    };
+    update();
+    details.ontoggle = () => {
+      if (!details.isConnected) return;
+      historyOpen = details.open;
+      update();
+    };
     $("railNote").textContent = [
-      `${visible.length} session${visible.length === 1 ? "" : "s"}`,
+      ...(visible.length ? [`${visible.length} session${visible.length === 1 ? "" : "s"}`] : []),
       ...(history.length ? [`${history.length} in history`] : []),
     ].join(" · ");
   }
@@ -431,12 +517,15 @@
       await loadSessions();
       if (wasCurrent) {
         current = null;
-        if (sessions.length) await selectSession(sessions[0]);
+        const next = preferredSession();
+        if (next) await selectSession(next);
         else showEmpty("Start a conversation with a configured harness.");
       } else {
         renderRail();
       }
-      void loadDiscovered();
+      drafts.delete(localId);
+      outbox.delete(localId);
+      positions.delete(localId);
       toast(
         result.native_deleted
           ? "Conversation deleted."
@@ -451,6 +540,7 @@
 
   async function adoptSession(harnessId, harnessSessionId, cwd, title) {
     if (!harnessId || !harnessSessionId) return;
+    const ticket = ++navigation;
     try {
       $("railNote").textContent = "Opening session…";
       const adopted = await H.backend("/api/sessions/adopt", "POST", {
@@ -461,6 +551,7 @@
       });
       discovered = discovered.filter((session) => !(session.harness === harnessId && session.session_id === harnessSessionId));
       await loadSessions();
+      if (ticket !== navigation) return;
       const row = sessions.find((session) => session.id === adopted.id) || adopted;
       await selectSession(row);
     } catch (error) {
@@ -475,78 +566,175 @@
     return selectSession(session);
   }
 
-  async function selectSession(session, options = {}) {
-    const localUpdated = Date.parse(session.updated_at || "") || 0;
-    const nativeUpdated = Number(session.native_updated || 0);
-    const stale = options.refresh !== false
-      && !refreshing
-      && session.harness_session_id
-      && session.status !== "working"
-      && session.status !== "waiting"
-      && (session.needs_sync || (!session.native_active && nativeUpdated > localUpdated + 1000));
-    if (stale) {
-      refreshing = true;
-      closeSocket();
-      current = null;
-      $("empty").hidden = true;
-      $("composer").hidden = true;
-      $("transcript").innerHTML = `<p class="small muted loading">Refreshing history…</p>`;
-      try {
-        await H.backend(`/api/sessions/${encodeURIComponent(session.id)}/refresh`, "POST", {});
-        await loadSessions();
-        const updated = sessions.find((entry) => entry.id === session.id) || session;
-        await selectSession(updated, { refresh: false });
-        return;
-      } catch (error) {
-        toast(`Could not refresh history: ${errorText(error)}`);
-      } finally {
-        refreshing = false;
-      }
+  function scrollTranscript() {
+    if (!following || scrollFrame) return;
+    scrollFrame = requestAnimationFrame(() => {
+      scrollFrame = 0;
+      if (following) $("transcript").scrollTop = $("transcript").scrollHeight;
+    });
+  }
+
+  function follow(value) {
+    following = value;
+    $("latest").hidden = value;
+    if (value) scrollTranscript();
+  }
+
+  function showDetails(open) {
+    $("details").classList.toggle("open", open);
+    $("detailsToggle").setAttribute("aria-expanded", String(open));
+  }
+
+  function saveDraft() {
+    if (!current) return;
+    const text = $("prompt").value;
+    if (text || image) drafts.set(current.id, { text, image });
+    else drafts.delete(current.id);
+  }
+
+  function restoreDraft(draft) {
+    $("prompt").value = draft?.text || "";
+    clearImage();
+    image = draft?.image || null;
+    if (image) $("imageName").textContent = "Remove image";
+    $("composerError").hidden = true;
+  }
+
+  function updateHistoryButton() {
+    let button = $("older");
+    if (!before && !current?.has_history) return button?.remove();
+    if (!button) {
+      button = document.createElement("button");
+      button.id = "older";
+      button.className = "button ghost small-button";
+      button.onclick = loadOlderHistory;
     }
+    button.textContent = historyLoading ? "Loading…" : "Earlier messages";
+    button.disabled = historyLoading;
+    $("messages").prepend(button);
+  }
+
+  async function selectSession(session, { refresh = true, resync = false } = {}) {
+    ++navigation;
+    const token = ++selection;
+    const transcript = $("transcript");
+    const messages = $("messages");
+    const same = session.id === current?.id;
+    if (current) {
+      if (following) positions.delete(current.id);
+      else positions.set(current.id, transcript.scrollTop);
+    }
+    const keepPosition = positions.has(session.id);
+    saveDraft();
     closeRail();
-    collapseOptions();
     closeCommandMenu();
     closeSocket();
+    disconnected = false;
+    if (!same) {
+      requests.reset();
+      collapseOptions();
+      showDetails(false);
+      queueState = { revision: -1, items: [] };
+      $("queued").hidden = true;
+      $("queued").replaceChildren();
+      restoreDraft(drafts.get(session.id));
+    }
     current = session;
+    observedStart = null;
+    historyLoading = false;
     lastSeq = 0;
-    blocks = new Map();
-    toolEls = new Map();
-    planEntries = [];
-    streamTurn = 0;
-    terminalPolls.forEach((timer) => clearInterval(timer));
-    terminalPolls = new Map();
-    pendingApprovals = new Map();
-    $("transcript").innerHTML = `<p class="small muted loading">Loading conversation…</p>`;
+    generation = before = "";
+    if (!same || !resync) {
+      timeline.reset();
+      messages.innerHTML = `<p class="small muted loading">Loading conversation…</p>`;
+    }
     $("empty").hidden = true;
-    $("composer").hidden = false;
-    $("approval").hidden = true;
-    $("plan").innerHTML = `<p class="small muted">No plan yet.</p>`;
-    $("usage").innerHTML = `<p class="small muted">Reported by the harness when available.</p>`;
+    $("composer").hidden = $("deck").hidden = false;
+    $("turnDetail").textContent = "";
+    $("stop").disabled = false;
+    $("agentName").textContent = harness(session.harness).label;
     $("sessionInfo").innerHTML = renderSessionInfo(session);
     setTitle(session.title || harness(session.harness).label);
     setStatus(displayStatus(session));
+    renderConfigs(session.config_options || []);
     renderModel(session);
     usage = session.usage || null;
     renderUsage();
     renderContextChip();
     renderRail();
-    void pollActivity();
     try {
-      const result = await H.backend(`/api/sessions/${encodeURIComponent(session.id)}/transcript?since=0`);
-      $("transcript").innerHTML = "";
-      const events = result.events || [];
-      for (let index = 0; index < events.length; index += 1) {
-        handleEvent(events[index], false);
-        if (index > 0 && index % 200 === 0) {
-          await new Promise((resolve) => requestAnimationFrame(() => resolve()));
+      const path = `/api/sessions/${encodeURIComponent(session.id)}`;
+      const snapshot = await H.backend(path + "/transcript?limit=80");
+      if (token !== selection) return;
+      const top = same && resync ? transcript.scrollTop : positions.get(session.id);
+      timeline.reset();
+      messages.replaceChildren();
+      plans.clear();
+      files.clear();
+      $("files").replaceChildren();
+      $("filesSection").hidden = true;
+      renderPlan([]);
+      applyView();
+      before = snapshot.before || "";
+      generation = snapshot.generation || "";
+      const events = snapshot.events || [];
+      for (const event of events) handleEvent(event, false);
+      lastSeq = snapshot.last_seq ?? events.at(-1)?.seq ?? 0;
+      updateHistoryButton();
+      for (const item of outbox.get(session.id)?.values() || []) displayPending(item);
+      timeline.flush();
+      if (keepPosition) transcript.scrollTop = top;
+      follow(!keepPosition);
+      connect();
+      const stale = session.needs_sync || Number(session.native_updated) > Date.parse(session.updated_at) + 1000;
+      if (refresh && stale && !session.native_active && !["working","waiting"].includes(session.status)) {
+        $("activity").textContent = "Syncing history…";
+        try {
+          await H.backend(path + "/refresh", "POST", {});
+          if (selection === token) await selectSession(current, { refresh:false, resync:true });
+        } catch (error) {
+          if (selection === token) toast(`Could not sync history: ${errorText(error)}`);
         }
       }
-      lastSeq = events.reduce((max, event) => Math.max(max, event.seq || 0), 0);
-      if (!events.length) $("transcript").innerHTML = `<p class="small muted loading">No messages yet. Prompt the harness below.</p>`;
-      scrollTranscript();
-      connect();
     } catch (error) {
-      $("transcript").innerHTML = `<article class="card flat bad">${H.escapeHtml(errorText(error))}</article>`;
+      if (token !== selection) return;
+      appendError(errorText(error));
+      const retry = document.createElement("button");
+      retry.className = "button";
+      retry.textContent = "Retry loading";
+      retry.onclick = () => selectSession(current);
+      messages.append(retry);
+    }
+  }
+
+  async function loadOlderHistory() {
+    if (!current || historyLoading || !(before || current.has_history)) return;
+    const token = selection;
+    historyLoading = true;
+    updateHistoryButton();
+    const path = `/api/sessions/${encodeURIComponent(current.id)}`;
+    try {
+      const result = before
+        ? await H.backend(path + `/transcript?limit=80&before=${encodeURIComponent(before)}`)
+        : await H.backend(path + "/history", "POST", {});
+      if (token !== selection) return;
+      if (before && generation && generation !== result.generation)
+        return selectSession(current, { refresh:false, resync:true });
+      if (!before) current.has_history = !!result.has_more;
+      before = result.before || "";
+      const transcript = $("transcript");
+      const anchor = [...$("messages").children].find(el => el.id !== "older" && el.getBoundingClientRect().bottom > transcript.getBoundingClientRect().top);
+      const top = anchor?.getBoundingClientRect().top;
+      timeline.prepend(result.events || []);
+      updateHistoryButton();
+      if (anchor?.isConnected) transcript.scrollTop += anchor.getBoundingClientRect().top - top;
+    } catch (error) {
+      if (token === selection) toast(`Could not load older messages: ${errorText(error)}`);
+    } finally {
+      if (token === selection) {
+        historyLoading = false;
+        updateHistoryButton();
+      }
     }
   }
 
@@ -569,15 +757,24 @@
   function connect() {
     if (!current) return;
     closeSocket();
-    const url = H.wsUrl(context, current.id, lastSeq);
+    const url = new URL(H.wsUrl(context, current.id, lastSeq));
+    if (generation) url.searchParams.set("generation", generation);
     const ws = new WebSocket(url);
     socket = ws;
     ws.onmessage = (message) => {
+      if (socket !== ws) return;
       let event;
       try { event = JSON.parse(message.data); } catch { return; }
+      if (event.type === "reset" || event.type === "resync")
+        return void selectSession(current, { refresh:false, resync:true });
       if (event.type === "ready") {
         if (event.session) {
-          current = { ...current, ...event.session };
+          disconnected = false;
+          Object.assign(current, event.session);
+          observedStart = Number.isFinite(current.elapsed) ? performance.now() - current.elapsed * 1000 : null;
+          requests.sync(current.pending || []);
+          renderQueue(current.queue || {revision:0,items:[]}, true);
+          updateHistoryButton();
           setStatus(displayStatus(current));
           setTitle(current.title || current.id);
           $("sessionInfo").innerHTML = renderSessionInfo(current);
@@ -596,6 +793,8 @@
     };
     ws.onclose = () => {
       if (socket !== ws) return;
+      disconnected = true;
+      renderProgress();
       reconnectTimer = setTimeout(() => {
         if (current) connect();
       }, 1500);
@@ -616,27 +815,24 @@
   // -- events ------------------------------------------------------------
 
   function handleEvent(event, live) {
+    if (event.client_id) confirmMessage(current.id, event.client_id);
+    if (live && event.type === "permission_resolved") requests.resolve(event);
+    if (live && event.type === "error" && !event.child_id) setStatus("failed");
+    if (timeline.handle(event, live)) return;
+    if (event.child_id && ["config","model","session_info","usage","commands","mode","status"].includes(event.type)) return;
+    if (!live && !["plan","update"].includes(event.type)) return;
+    if (live) scrollTranscript();
     switch (event.type) {
-      case "reset":
-        blocks = new Map();
-        toolEls = new Map();
-        planEntries = [];
-        streamTurn = 0;
-        pendingApprovals = new Map();
-        $("transcript").innerHTML = "";
-        $("plan").innerHTML = `<p class="small muted">No plan yet.</p>`;
-        usage = null;
-        renderUsage();
-        renderContextChip();
-        return;
-      case "message": return renderMessage(event, live);
-      case "history": return prependHistory(event.events || []);
-      case "tool_call": return renderToolCall(event, live);
-      case "plan": return renderPlan(event.entries || []);
+      case "queue": return renderQueue(event.queue);
+      case "plan": {
+        const id = JSON.stringify([event.child_id, event.plan_id]);
+        if (event.removed) plans.delete(id);
+        else plans.set(id, event);
+        return renderPlan([...plans.values()].flatMap(plan => plan.entries || []));
+      }
+      case "form_request":
       case "permission_request":
-        if (live) renderPermission(event);
-        return;
-      case "permission_resolved": return resolvePermissionCard(event);
+        return requests.add(event);
       case "config":
         if (current) current.config_options = event.config_options || [];
         return renderConfigs(event.config_options || []);
@@ -647,7 +843,9 @@
           $("sessionInfo").innerHTML = renderSessionInfo(current);
         }
         return;
-      case "mode": return;
+      case "mode":
+        current.current_mode = event.mode_id;
+        return renderConfigs(current.config_options || []);
       case "commands":
         if (current) commandCache.set(current.id, event.commands || []);
         if (!document.getElementById("commandMenu").hidden) refreshCommandMenu();
@@ -662,13 +860,14 @@
       case "status":
         if (!live) return;
         if (current) current.status = event.status;
+        if (Number.isFinite(event.elapsed)) observedStart = performance.now() - event.elapsed * 1000;
+        else if (!["working","waiting"].includes(event.status)) observedStart = null;
+        current.phase = event.phase || "";
+        if (event.features) current.features = event.features;
+        if (current.features?.managed) current.native_active = event.status === "working";
         setStatus(displayStatus(current));
+        $("sessionInfo").innerHTML = renderSessionInfo(current);
         renderRail();
-        return;
-      case "turn_end":
-        streamTurn += 1;
-        flushMessageRenders();
-        $("approval").hidden = true;
         return;
       case "usage":
         const nextUsage = event.usage || (event.update && Number(event.update.size) ? event.update : null);
@@ -679,70 +878,14 @@
           renderContextChip();
         }
         return;
-      case "notice": return renderNotice(event.update);
-      case "error":
-        appendError(event.error || "The harness reported an error");
-        setStatus("failed");
-        return;
       case "update": return renderUnknown(event);
       default: return;
     }
   }
 
-  function prependHistory(events) {
-    if (!events.length) return;
-    const transcript = $("transcript");
-    const existing = new Set(transcript.children);
-    for (const event of events) handleEvent(event, false);
-    const added = [...transcript.children].filter((node) => !existing.has(node));
-    const first = transcript.firstChild;
-    for (const node of added) transcript.insertBefore(node, first);
-  }
-
-  function historyNote(text) {
-    let note = document.getElementById("historyNote");
-    if (!note) {
-      note = document.createElement("div");
-      note.id = "historyNote";
-      note.className = "history-note small muted";
-    }
-    $("transcript").prepend(note);
-    note.textContent = text;
-    note.hidden = false;
-    return note;
-  }
-
-  async function loadOlderHistory() {
-    if (!current || historyLoading || !current.has_history) return;
-    historyLoading = true;
-    const sessionId = current.id;
-    const transcript = $("transcript");
-    const previousHeight = transcript.scrollHeight;
-    const previousTop = transcript.scrollTop;
-    const note = historyNote("Loading older messages…");
-    try {
-      const result = await H.backend(
-        `/api/sessions/${encodeURIComponent(current.id)}/history`,
-        "POST",
-        {},
-      );
-      if (!current || current.id !== sessionId) return;
-      const events = result.events || [];
-      if (events.length) prependHistory(events);
-      current.has_history = Boolean(result.has_more);
-      note.hidden = true;
-      transcript.scrollTop = previousTop + (transcript.scrollHeight - previousHeight);
-    } catch (error) {
-      note.textContent = "Could not load older messages";
-      toast(`Could not load older messages: ${errorText(error)}`);
-    } finally {
-      historyLoading = false;
-    }
-  }
-
   function commandMatch() {
     const value = $("prompt").value;
-    if (!value.startsWith("/")) return null;
+    if (!value.startsWith("/") || value.includes("\n")) return null;
     const match = value.match(/^\/([A-Za-z0-9_.:-]*)(?:\s([\s\S]*))?$/);
     if (!match) return null;
     return {
@@ -808,15 +951,15 @@
       return;
     }
     if (!commandCache.has(session.id)) {
-      if (commandLoading) return;
-      commandLoading = true;
+      if (commandLoading.has(session.id)) return;
+      commandLoading.add(session.id);
       try {
         const result = await H.backend(`/api/sessions/${encodeURIComponent(session.id)}/commands`);
         commandCache.set(session.id, result.commands || []);
       } catch {
         commandCache.set(session.id, []);
       } finally {
-        commandLoading = false;
+        commandLoading.delete(session.id);
       }
     }
     if (!current || current.id !== session.id) return;
@@ -870,76 +1013,6 @@
     else closeCommandMenu();
   }
 
-  function messageKey(event) {
-    return `${event.role}:${event.message_id || `stream-${streamTurn}`}`;
-  }
-
-  function scrollTranscript() {
-    const transcript = $("transcript");
-    transcript.scrollTop = transcript.scrollHeight;
-  }
-
-  // Streaming deltas arrive far faster than a display frame. Rebuilding the
-  // markdown for every chunk turns a long answer into quadratic DOM work on
-  // WebKit and can keep a web process at a full core. Coalesce updates per
-  // block and paint at most every STREAM_RENDER_MS.
-  const STREAM_RENDER_MS = 80;
-
-  function scheduleMessageRender(stored, scroll) {
-    if (scroll) stored.scroll = true;
-    if (stored.timer) return;
-    stored.timer = setTimeout(() => {
-      stored.timer = null;
-      if (!stored.el.isConnected) return;
-      stored.body.innerHTML = H.markdown(stored.text);
-      if (stored.scroll) {
-        stored.scroll = false;
-        scrollTranscript();
-      }
-    }, STREAM_RENDER_MS);
-  }
-
-  function flushMessageRenders() {
-    for (const stored of blocks.values()) {
-      if (!stored.timer) continue;
-      clearTimeout(stored.timer);
-      stored.timer = null;
-      if (stored.el.isConnected) stored.body.innerHTML = H.markdown(stored.text);
-      if (stored.scroll) {
-        stored.scroll = false;
-        scrollTranscript();
-      }
-    }
-  }
-
-  function setThoughtExpanded(block, expanded) {
-    if (!block) return;
-    block.classList.toggle("collapsed", !expanded);
-    const toggle = block.querySelector(".thought-toggle");
-    if (!toggle) return;
-    toggle.setAttribute("aria-expanded", String(expanded));
-    toggle.title = expanded ? "Hide thinking" : "Show thinking";
-    const chevron = block.querySelector(".message-chevron");
-    if (chevron) chevron.textContent = expanded ? "▾" : "▸";
-  }
-
-  function applyAllCollapsibles(expanded) {
-    bulkExpanded = expanded;
-    for (const block of $("transcript").querySelectorAll(".message.thought")) {
-      setThoughtExpanded(block, expanded);
-    }
-    for (const entry of toolEls.values()) {
-      entry.userToggled = false;
-      setToolExpanded(entry, expanded);
-    }
-  }
-
-  function toggleAllCollapsibles() {
-    const anyExpanded = [...toolEls.values()].some((entry) => entry.expanded)
-      || [...$("transcript").querySelectorAll(".message.thought")].some((block) => !block.classList.contains("collapsed"));
-    applyAllCollapsibles(!anyExpanded);
-  }
-
   function insertPromptText(text) {
     const prompt = $("prompt");
     const start = prompt.selectionStart ?? prompt.value.length;
@@ -964,7 +1037,7 @@
       return;
     }
     if (action === "toggle-all") {
-      toggleAllCollapsibles();
+      timeline.toggleAll();
       return;
     }
     if (action === "command") {
@@ -976,256 +1049,30 @@
     if (action === "close") closeOverlays();
   }
 
-  function renderMessage(event, live) {
-    const content = event.content || {};
-    if (content.type !== "text") {
-      const card = document.createElement("article");
-      card.className = "card flat";
-      card.innerHTML = `<p class="small muted">Unsupported content</p><pre class="mono small">${H.escapeHtml(JSON.stringify(content).slice(0, 4000))}</pre>`;
-      $("transcript").appendChild(card);
-      return;
-    }
-    const key = messageKey(event);
-    let block = blocks.get(key);
-    if (!block) {
-      block = document.createElement("article");
-      const role = event.role;
-      block.className = `message ${role}`;
-      const head = role === "thought"
-        ? `<div class="message-head"><button class="thought-toggle" type="button" aria-expanded="false" title="Show thinking"><span class="message-chevron" aria-hidden="true">▸</span><span class="eyebrow">Thinking</span></button></div>`
-        : `<div class="message-head"><span class="eyebrow">${H.escapeHtml(H.roleLabel(role))}</span></div>`;
-      block.innerHTML = `${head}<div class="message-body"></div>`;
-      $("transcript").appendChild(block);
-      if (role === "thought") {
-        block.querySelector(".thought-toggle").onclick = () => {
-          setThoughtExpanded(block, block.classList.contains("collapsed"));
-        };
-        setThoughtExpanded(block, bulkExpanded === true);
-      }
-      blocks.set(key, { el: block, body: block.querySelector(".message-body"), text: "" });
-    }
-    const stored = blocks.get(key);
-    stored.text += content.text || "";
-    if (live) scheduleMessageRender(stored, event.role !== "thought");
-    else stored.body.innerHTML = H.markdown(stored.text);
-  }
-
-  function setToolExpanded(entry, expanded) {
-    entry.expanded = expanded;
-    entry.body.hidden = !expanded;
-    entry.el.querySelector(".tool-toggle").setAttribute("aria-expanded", String(expanded));
-    entry.el.querySelector(".tool-chevron").textContent = expanded ? "▾" : "▸";
-  }
-
-  function renderToolBody(entry) {
-    const command = entry.command ? `<pre class="tool-command">${H.escapeHtml(entry.command)}</pre>` : "";
-    entry.content.innerHTML = command + (entry.contentHtml || "");
-    for (const terminal of entry.content.querySelectorAll("[data-terminal]")) startTerminalPoll(terminal.dataset.terminal);
-  }
-
-  function renderToolCall(event, live) {
-    const key = event.call_id || `tool-${Math.random().toString(36).slice(2)}`;
-    const command = typeof event.raw_input?.command === "string" ? event.raw_input.command : "";
-    const isCommand = event.kind === "execute" || Boolean(command);
-    let entry = toolEls.get(key);
-    if (!entry) {
-      const card = document.createElement("article");
-      card.className = "card flat tool";
-      card.innerHTML = `<div class="tool-head">
-        <button class="tool-toggle" type="button" aria-expanded="true">
-          <span class="tool-chevron" aria-hidden="true">▾</span>
-          <span class="tool-label"></span>
-        </button>
-      </div>
-      <div class="tool-body">
-        <div class="tool-meta">
-          <b class="tool-title"></b>
-          <span class="chip tool-status"></span>
-          <span class="small mono muted tool-path" hidden></span>
-        </div>
-        <div class="tool-content"></div>
-      </div>`;
-      $("transcript").appendChild(card);
-      entry = {
-        el: card,
-        body: card.querySelector(".tool-body"),
-        content: card.querySelector(".tool-content"),
-        label: card.querySelector(".tool-label"),
-        contentHtml: "",
-        command: command || (isCommand ? event.title || "" : ""),
-        isCommand,
-        expanded: true,
-        userToggled: false,
-      };
-      card.querySelector(".tool-toggle").onclick = () => {
-        entry.userToggled = true;
-        setToolExpanded(entry, !entry.expanded);
-      };
-      toolEls.set(key, entry);
-      renderToolBody(entry);
-    }
-    if (isCommand) entry.isCommand = true;
-    const labelSource = entry.isCommand
-      ? "execute"
-      : (event.kind && event.kind !== "other" ? event.kind : event.name || "");
-    if (labelSource) entry.label.textContent = labelSource.toUpperCase();
-    else if (!entry.label.textContent) entry.label.textContent = "TOOL";
-    const title = entry.el.querySelector(".tool-title");
-    if (entry.isCommand) {
-      if (!title.textContent) title.textContent = event.name === "shell" ? "Shell command" : "Command";
-    } else if (event.title) {
-      title.textContent = event.title;
-    } else if (!title.textContent) {
-      title.textContent = event.name || key;
-    }
-    if (command && entry.command !== command) {
-      entry.command = command;
-      renderToolBody(entry);
-    }
-    const status = entry.el.querySelector(".tool-status");
-    if (event.status) {
-      status.textContent = event.status;
-      status.className = `chip tool-status ${event.status === "completed" ? "ok" : event.status === "failed" ? "bad" : "warn"}`;
-      entry.el.dataset.status = event.status;
-      if (!entry.userToggled) {
-        const expanded = bulkExpanded === null ? event.status !== "completed" : bulkExpanded;
-        setToolExpanded(entry, expanded);
-      }
-    }
-    if (event.locations?.length) {
-      const path = entry.el.querySelector(".tool-path");
-      path.textContent = event.locations.map((location) => location.path).join(", ").slice(0, 240);
-      path.hidden = false;
-    }
-    if (event.raw_output && entry.rawOutput !== event.raw_output) entry.rawOutput = event.raw_output;
-    if (event.content?.length) {
-      entry.contentHtml = event.content.map((item) => renderToolContent(item)).join("");
-      renderToolBody(entry);
-    }
-    if (live) scrollTranscript();
-  }
-
-  function renderToolContent(item) {
-    if (item.type === "diff") {
-      return `<div class="tool-diff"><div class="tool-diff-path">${H.escapeHtml(item.path || "diff")}</div>${H.diff(item.oldText, item.newText)}</div>`;
-    }
-    if (item.type === "terminal") {
-      return `<div class="terminal"><div class="small muted">Terminal <span class="mono">${H.escapeHtml(item.terminalId)}</span></div><pre class="terminal-output" data-terminal="${H.escapeHtml(item.terminalId)}">…</pre></div>`;
-    }
-    const content = item.content || item;
-    if (content.type === "text") return `<div class="tool-text">${H.markdown(content.text || "")}</div>`;
-    if (content.type === "image") return `<img class="tool-image" alt="Agent image" src="data:${H.escapeHtml(content.mimeType || "image/png")};base64,${H.escapeHtml(content.data || "")}">`;
-    return `<pre class="small mono">${H.escapeHtml(JSON.stringify(content).slice(0, 4000))}</pre>`;
-  }
-
-  function startTerminalPoll(terminalId) {
-    if (!terminalId || terminalPolls.has(terminalId)) return;
-    const read = async () => {
-      try {
-        const result = await H.backend(`/api/terminals/${encodeURIComponent(terminalId)}`);
-        for (const element of document.querySelectorAll(`[data-terminal="${CSS.escape(terminalId)}"]`)) {
-          if (element.tagName === "PRE") {
-            element.textContent = H.stripAnsi(result.output || "");
-            element.scrollTop = element.scrollHeight;
-          }
-        }
-        if (result.exitStatus) {
-          clearInterval(terminalPolls.get(terminalId));
-          terminalPolls.delete(terminalId);
-        }
-      } catch {
-        clearInterval(terminalPolls.get(terminalId));
-        terminalPolls.delete(terminalId);
-      }
-    };
-    read();
-    terminalPolls.set(terminalId, setInterval(read, 1200));
-  }
-
   function renderPlan(entries) {
-    planEntries = entries;
-    if (!entries.length) {
+    const markdown = [...plans.values()].filter(plan => plan.markdown);
+    if (!entries.length && !markdown.length) {
       $("plan").innerHTML = `<p class="small muted">No plan yet.</p>`;
       return;
     }
     $("plan").innerHTML = `<ol class="plan-list">${entries.map((entry) => `<li class="plan-item ${H.escapeHtml(entry.status || "")}"><span class="plan-mark">${entry.status === "completed" ? "✓" : entry.status === "in_progress" ? "•" : "○"}</span><span>${H.escapeHtml(entry.content || entry.title || "")}</span></li>`).join("")}</ol>`;
-  }
-
-  function renderPermission(event) {
-    const card = document.createElement("article");
-    card.className = "card flat approval-card";
-    const tool = event.tool_call || {};
-    card.dataset.request = event.request_id;
-    card.innerHTML = `<p class="eyebrow">Permission requested</p><h3>${H.escapeHtml(tool.title || "Run a tool")}</h3>
-      ${tool.locations?.length ? `<p class="small mono muted">${H.escapeHtml(tool.locations.map((location) => location.path).join(", "))}</p>` : ""}
-      ${(tool.content || []).map((item) => renderToolContent(item)).join("")}
-      <div class="row wrap approval-actions"></div>
-      <p class="small muted approval-note"></p>`;
-    const actions = card.querySelector(".approval-actions");
-    for (const option of event.options || []) {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = option.kind?.startsWith("reject") ? "button ghost" : "button";
-      button.textContent = option.name || option.option_id;
-      button.onclick = () => decidePermission(card, option);
-      actions.appendChild(button);
-    }
-    pendingApprovals.set(event.request_id, card);
-    $("transcript").appendChild(card);
-    scrollTranscript();
-    renderApprovalBar(event);
-  }
-
-  function renderApprovalBar(event) {
-    const bar = $("approval");
-    bar.hidden = false;
-    const tool = event.tool_call || {};
-    bar.innerHTML = `<div class="row spread"><span><b>Waiting for approval</b> · ${H.escapeHtml(tool.title || "tool call")}</span><span class="row wrap" data-bar="${H.escapeHtml(event.request_id)}"></span></div>`;
-    const target = bar.querySelector("[data-bar]");
-    for (const option of event.options || []) {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = option.kind?.startsWith("reject") ? "button ghost small-button" : "button small-button";
-      button.textContent = option.name || option.option_id;
-      button.onclick = () => decidePermission(pendingApprovals.get(event.request_id), option);
-      target.appendChild(button);
-    }
-  }
-
-  async function decidePermission(card, option) {
-    if (!current || !card) return;
-    const requestId = card.dataset.request;
-    card.querySelectorAll("button").forEach((button) => { button.disabled = true; });
-    try {
-      await H.backend(`/api/sessions/${encodeURIComponent(current.id)}/permission`, "POST", {
-        request_id: requestId,
-        option_id: option.option_id,
-      });
-      card.querySelector(".approval-note").textContent = `Answered: ${option.name || option.option_id}`;
-    } catch (error) {
-      card.querySelector(".approval-note").textContent = errorText(error);
-      card.querySelectorAll("button").forEach((button) => { button.disabled = false; });
-    }
-    $("approval").hidden = true;
-  }
-
-  function resolvePermissionCard(event) {
-    const card = pendingApprovals.get(event.request_id);
-    if (card) {
-      card.querySelectorAll("button").forEach((button) => { button.disabled = true; });
-      const note = card.querySelector(".approval-note");
-      if (note && !note.textContent) note.textContent = event.option_id ? "Approved" : "Cancelled";
-      pendingApprovals.delete(event.request_id);
-    }
-    $("approval").hidden = true;
+    for (const plan of markdown) $("plan").insertAdjacentHTML("beforeend", H.markdown(plan.markdown));
   }
 
   function renderConfigs(options) {
     const target = $("configs");
     const section = $("composerConfigSection");
-    if (section) section.hidden = !(options && options.length);
+    const quick = $("quickConfigs");
+    quick.replaceChildren();
     target.innerHTML = "";
-    for (const option of options || []) {
+    const choices = [...options];
+    const modes = current?.modes;
+    if (modes?.availableModes?.length && !choices.some(c => (c.category || c.id) === "mode")) {
+      choices.push({legacy:true, name:"Mode", category:"mode", type:"select",
+        currentValue:current.current_mode || modes.currentModeId,
+        options:modes.availableModes.map(m => ({name:m.name, value:m.id}))});
+    }
+    for (const option of choices) {
       if (option.type === "boolean") {
         const label = document.createElement("label");
         label.className = "config-check small";
@@ -1234,32 +1081,44 @@
         target.appendChild(label);
         continue;
       }
-      if (option.type !== "select" || !option.options) continue;
+      if (option.type !== "select" || !Array.isArray(option.options) || !option.options.length) continue;
       const values = option.options.flatMap((value) => (value.options ? value.options : [value]));
       const wrapper = document.createElement("label");
       wrapper.className = "config-select small";
       wrapper.innerHTML = `<span class="muted">${H.escapeHtml(option.name || option.id)}</span><select class="field">${values.map((value) => `<option value="${H.escapeHtml(value.value)}" ${value.value === option.currentValue ? "selected" : ""}>${H.escapeHtml(value.name || value.value)}</option>`).join("")}</select>`;
       wrapper.querySelector("select").onchange = (change) => setConfig(option, change.target.value, false);
-      target.appendChild(wrapper);
+      if (["model","mode"].includes(option.category || option.id)) quick.appendChild(wrapper);
+      else target.appendChild(wrapper);
     }
+    section.hidden = !target.childElementCount;
+    quick.hidden = !quick.childElementCount;
+    for (const input of [...quick.querySelectorAll("select"), ...target.querySelectorAll("input, select")])
+      input.disabled = !!current.features?.read_only;
   }
 
   async function setConfig(option, value, boolean) {
     if (!current) return;
+    const token = selection;
     try {
-      const result = await H.backend(`/api/sessions/${encodeURIComponent(current.id)}/config`, "POST", {
+      const path = `/api/sessions/${encodeURIComponent(current.id)}`;
+      const result = option.legacy ? await H.backend(path + "/mode", "POST", {mode_id:value})
+        : await H.backend(path + "/config", "POST", {
         config_id: option.id,
         value,
         ...(boolean ? { type: "boolean" } : {}),
       });
+      if (token !== selection) return;
       if (current) {
         current.config_options = result.config_options || current.config_options;
+        if (option.legacy) current.current_mode = result.session.current_mode;
         if (result.session?.model) current.model = result.session.model;
         renderModel(current);
         $("sessionInfo").innerHTML = renderSessionInfo(current);
       }
-      renderConfigs(result.config_options || []);
+      renderConfigs(current.config_options || []);
     } catch (error) {
+      if (token !== selection) return;
+      renderConfigs(current.config_options || []);
       toast(errorText(error));
     }
   }
@@ -1320,26 +1179,18 @@
     $("contextText").textContent = `${formatTokens(state.used)} · ${label}%`;
   }
 
-  function renderNotice(update) {
-    const card = document.createElement("article");
-    card.className = "card flat notice";
-    const text = update?.message || update?.text || update?.title || JSON.stringify(update || {});
-    card.innerHTML = `<p class="small">${H.escapeHtml(text)}</p>`;
-    $("transcript").appendChild(card);
-  }
-
   function renderUnknown(event) {
     const card = document.createElement("article");
     card.className = "card flat notice";
     card.innerHTML = `<p class="small muted">${H.escapeHtml(event.session_update || "update")}</p><pre class="mono small">${H.escapeHtml(JSON.stringify(event.update || {}).slice(0, 2000))}</pre>`;
-    $("transcript").appendChild(card);
+    $("messages").appendChild(card);
   }
 
   function appendError(message) {
     const card = document.createElement("article");
     card.className = "card flat bad";
     card.textContent = message;
-    $("transcript").appendChild(card);
+    $("messages").appendChild(card);
   }
 
   // -- Startup destination ----------------------------------------------
@@ -1843,57 +1694,137 @@
 
   // -- composer ----------------------------------------------------------
 
-  async function sendPrompt(event) {
-    event?.preventDefault();
-    if (!current || refreshing) return;
-    if (statusValue === "working" && !current.native_active) {
-      toast("Wait for the current turn to finish.");
-      return;
+  function renderQueue(state, authoritative = false) {
+    if (!state || (!authoritative && state.revision < queueState.revision)) return;
+    const container = $("queued");
+    const unchanged = JSON.stringify(state) === JSON.stringify(queueState);
+    queueState = state;
+    for (const item of state.items) confirmMessage(current.id, item.id);
+    setStatus(statusValue);
+    if (unchanged) return;
+    container.hidden = !state.items.length;
+    container.replaceChildren();
+    const token = selection;
+    const button = (parent, text, run) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "button ghost small-button";
+      btn.textContent = text;
+      btn.onclick = run;
+      parent.append(btn);
+    };
+    const change = async (action, id, text) => {
+      try {
+        const updated = await H.backend(`/api/sessions/${encodeURIComponent(current.id)}/queue`, "POST",
+          { action, id, text, revision: state.revision });
+        if (token === selection) renderQueue(updated);
+      } catch (error) {
+        if (token === selection) toast(errorText(error));
+      }
+    };
+    if (state.paused) {
+      const header = document.createElement("div");
+      header.textContent = state.paused;
+      button(header, "Resume queue", () => change("resume"));
+      container.append(header);
     }
+    for (const item of state.items) {
+      const row = document.createElement("div");
+      const label = document.createElement("span");
+      label.textContent = `Queued · ${item.image ? "Image · " : ""}${item.text}`;
+      label.title = item.text;
+      row.append(label);
+      button(row, "Edit", () => {
+        const input = document.createElement("textarea");
+        input.className = "field";
+        input.setAttribute("aria-label", "Queued message");
+        input.value = item.text;
+        row.replaceChildren(input);
+        button(row, "Save", () => change("edit", item.id, input.value));
+        button(row, "Cancel", () => {
+          queueState = { revision: -1, items: [] };
+          renderQueue(state);
+        });
+        input.focus();
+      });
+      button(row, "Remove", () => change("remove", item.id));
+      container.append(row);
+    }
+  }
+
+  function confirmMessage(id, key) {
+    if (!outbox.get(id)?.delete(key)) return;
+    if (current?.id === id) timeline.confirm(key);
+  }
+
+  function displayPending(item) {
+    timeline.pending(item.client_id, item.text, item.images);
+    if (item.error) showFailed(item);
+  }
+
+  function showFailed(item) {
+    timeline.fail(item.client_id, item.error, () => {
+      if ($("prompt").value || image) return toast("Finish your draft before restoring this message.");
+      confirmMessage(current.id, item.client_id);
+      restoreDraft({text:item.text, image:item.images[0]});
+      $("prompt").focus();
+    });
+  }
+
+  async function sendPrompt(event, steer = false) {
+    event?.preventDefault();
+    if (!current || $("prompt").disabled) return;
     const text = $("prompt").value.trim();
     if (!text && !image) return;
-    $("composerError").hidden = true;
-    $("send").disabled = true;
-    const command = text.match(/^\/([A-Za-z0-9_.:-]+)(?:\s+([\s\S]*))?$/);
+    const id = current.id;
+    const client_id = crypto.getRandomValues(new Uint32Array(4)).join("-");
+    const item = { text, images:image ? [image] : [], steer, client_id };
+    if (!outbox.has(id)) outbox.set(id, new Map());
+    outbox.get(id).set(client_id, item);
+    restoreDraft();
+    saveDraft();
+    closeCommandMenu();
+    collapseOptions();
+    displayPending(item);
+    follow(true);
     try {
-      if (command) {
-        await H.backend(`/api/sessions/${encodeURIComponent(current.id)}/command`, "POST", {
-          name: command[1],
-          text: command[2] || "",
-          images: image ? [image] : [],
-        });
-      } else {
-        await H.backend(`/api/sessions/${encodeURIComponent(current.id)}/prompt`, "POST", {
-          text,
-          images: image ? [image] : [],
-        });
-      }
-      $("prompt").value = "";
-      closeCommandMenu();
-      clearImage();
+      const result = await H.backend(`/api/sessions/${encodeURIComponent(id)}/prompt`, "POST", item);
+      if (current?.id === id && result?.queue) renderQueue(result.queue);
+      if (result?.queued || result?.duplicate || text.startsWith("/")) confirmMessage(id, client_id);
     } catch (error) {
-      $("send").disabled = false;
-      const message = errorText(error);
-      $("composerError").textContent = message;
-      $("composerError").hidden = false;
-      toast(`Message not sent: ${message}`);
+      if (!outbox.get(id)?.has(client_id)) return;
+      item.error = `${errorText(error)} · Check delivery before resending.`;
+      if (current?.id === id) showFailed(item);
     }
   }
 
   async function stopPrompt() {
     if (!current) return;
+    const token = selection;
+    $("stop").disabled = true;
+    renderProgress();
     try {
       await H.backend(`/api/sessions/${encodeURIComponent(current.id)}/cancel`, "POST", {});
     } catch (error) {
-      toast(errorText(error));
+      if (token === selection) {
+        toast(errorText(error));
+      }
+    } finally {
+      if (token === selection) {
+        $("stop").disabled = false;
+        renderProgress();
+      }
     }
   }
 
   async function resumeSession() {
     if (!current) return;
+    if (current.features?.read_only) return showNewSession(current.harness);
+    const token = selection;
     try {
       await H.backend(`/api/sessions/${encodeURIComponent(current.id)}/resume`, "POST", {});
       await loadSessions();
+      if (token !== selection) return;
       const updated = sessions.find((session) => session.id === current.id);
       if (updated) await selectSession(updated);
     } catch (error) {
@@ -1926,6 +1857,49 @@
   // -- wiring ------------------------------------------------------------
 
   function wire() {
+    timeline = new window.HarnessTimeline($("messages"), {
+      onChange: scrollTranscript,
+      onActivity: label => {
+        if (statusValue === "working" && !disconnected && !current.phase && !$("stop").disabled
+            && $("turnDetail").textContent !== label) $("turnDetail").textContent = label;
+      },
+      onFiles: paths => {
+        for (const path of paths) {
+          if (!path || files.has(path)) continue;
+          files.add(path);
+          const line = document.createElement("div");
+          line.textContent = path;
+          $("files").append(line);
+          $("filesSection").hidden = false;
+        }
+      },
+    });
+    requests = new window.HarnessRequests($("approval"), {
+      agent: () => current ? harness(current.harness).label : "",
+      onChange: scrollTranscript,
+      onRespond: (event, decision) => H.backend(`/api/sessions/${encodeURIComponent(current.id)}/permission`,
+        "POST", {request_id:event.request_id, ...(event.type === "form_request" ? {decision} : decision)}),
+    });
+    $("density").onchange = () => {
+      density = $("density").value;
+      applyView();
+      storage.set("view", { density });
+    };
+    $("search").oninput = renderRail;
+    $("sessionList").onclick = event => {
+      const button = event.target.closest("button");
+      if (!button) return;
+      if (button.matches(".session-delete")) return deleteConversation(button);
+      const data = button.dataset;
+      if (data.history) return adoptSession(data.harness, data.harnessSession, data.cwd, data.title);
+      return openSessionById(data.session);
+    };
+    $("discover").onclick = loadDiscovered;
+    $("latest").onclick = () => follow(true);
+    $("steer").onclick = event => sendPrompt(event, true);
+    $("detailsToggle").onclick = () => showDetails(!$("details").classList.contains("open"));
+    $("closeDetails").onclick = () => showDetails(false);
+    new ResizeObserver(scrollTranscript).observe($("deck"));
     $("sessionsButton").onclick = () => toggleRail();
     $("closeRail").onclick = () => closeRail();
     $("railBackdrop").onclick = () => closeRail();
@@ -1942,17 +1916,7 @@
     $("hotkeyList").querySelectorAll("[data-hotkey]").forEach((button) => {
       button.onclick = () => runHotkey(button.dataset.hotkey);
     });
-    $("attachButton").onclick = () => $("imageInput").click();
-    $("toggleThoughts").onclick = () => {
-      hideThoughts = !hideThoughts;
-      applyView();
-      saveView();
-    };
-    $("toggleTools").onclick = () => {
-      hideTools = !hideTools;
-      applyView();
-      saveView();
-    };
+    $("attachButton").onclick = () => image ? clearImage() : $("imageInput").click();
     $("closeDelete").onclick = () => finishDelete(false);
     $("cancelDelete").onclick = () => finishDelete(false);
     $("confirmDelete").onclick = () => finishDelete(true);
@@ -1978,17 +1942,26 @@
     $("stop").onclick = stopPrompt;
     $("resume").onclick = resumeSession;
     $("imageInput").onchange = async (event) => {
+      const token = selection;
       try {
-        image = await readImage(event.target.files?.[0]);
-        $("imageName").textContent = image ? "Attached" : "Attach";
+        const file = await readImage(event.target.files?.[0]);
+        if (token !== selection) return;
+        image = file;
+        $("imageName").textContent = image ? "Remove image" : "Attach";
         $("composerError").hidden = true;
       } catch (error) {
+        if (token !== selection) return;
         $("composerError").textContent = errorText(error);
         $("composerError").hidden = false;
         clearImage();
       }
     };
+    const mobileComposer = context.client === "mobile"
+      || (context.client !== "desktop" && matchMedia("(pointer: coarse)").matches);
+    $("composer").classList.toggle("mobile-composer", mobileComposer);
     $("prompt").addEventListener("keydown", (event) => {
+      // Leave Return to the textarea, even when a slash command is highlighted.
+      if (event.key === "Enter" && (mobileComposer || event.shiftKey || event.isComposing)) return;
       if (event.key === "Escape" && commandMenuOpen()) {
         event.preventDefault();
         closeCommandMenu();
@@ -2007,7 +1980,7 @@
           chooseCommand(commandItems[commandIndex]);
           return;
         }
-        if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+        if (event.key === "Enter") {
           event.preventDefault();
           const item = commandItems[commandIndex];
           const value = $("prompt").value.trim().toLowerCase();
@@ -2022,7 +1995,7 @@
           return;
         }
       }
-      if (event.key !== "Enter" || event.shiftKey || event.isComposing) return;
+      if (event.key !== "Enter") return;
       event.preventDefault();
       $("composer").requestSubmit();
     });
@@ -2032,10 +2005,10 @@
     });
     $("transcript").addEventListener("scroll", () => {
       const transcript = $("transcript");
-      if (!current || historyLoading || !current.has_history) return;
-      if (transcript.scrollTop > 80) return;
-      if (transcript.scrollHeight <= transcript.clientHeight + 120) return;
-      loadOlderHistory();
+      if (!current || historyLoading) return;
+      const near = transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < 28;
+      if (near !== following) follow(near);
+      if (!near && transcript.scrollTop < 60) loadOlderHistory();
     });
     document.addEventListener("keydown", (event) => {
       if (event.key === "Escape") {
@@ -2050,7 +2023,7 @@
       const commandE = (event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === "e";
       if (!altE && !commandE) return;
       event.preventDefault();
-      toggleAllCollapsibles();
+      timeline.toggleAll();
     });
     window.addEventListener("resize", () => {
       if (window.innerWidth > 760) closeRail();
@@ -2077,20 +2050,22 @@
     workspaceStarted = true;
     showWorkspaceShell();
     wire();
-    const savedView = await storage.get("view").catch(() => null);
-    hideThoughts = savedView?.thoughts === true;
-    hideTools = savedView?.tools === true;
-    applyView();
     try {
-      await loadAll();
+      const [savedView] = await Promise.all([storage.get("view"), loadAll()]);
+      if (["compact","expanded","answer"].includes(savedView?.density)) density = savedView.density;
+      applyView();
       startActivityPoll();
     } catch (error) {
-      $("transcript").innerHTML = `<article class="card flat bad">${H.escapeHtml(errorText(error))}</article>`;
+      $("messages").innerHTML = `<article class="card flat bad">${H.escapeHtml(errorText(error))}</article>`;
       return;
     }
     if (wantedSession) {
-      const local = sessions.find((session) => session.id === wantedSession || session.harness_session_id === wantedSession);
+      const matches = sessions.filter(session => (!wantedHarness || wantedHarness === session.harness)
+        && session.harness_session_id === wantedSession);
+      const local = sessions.find(s => s.id === wantedSession && (!wantedHarness || wantedHarness === s.harness))
+        || (matches.length === 1 && matches[0]);
       if (local) return openSessionById(local.id);
+      if (matches.length > 1) return showEmpty("Choose a harness to open this session ID.");
       if (wantedHarness && wantedCwd) {
         try {
           const adopted = await H.backend("/api/sessions/adopt", "POST", {
@@ -2099,7 +2074,7 @@
             cwd: wantedCwd,
           });
           await loadSessions();
-          return selectSession(adopted);
+          return selectSession(sessions.find(session => session.id === adopted.id) || adopted);
         } catch (error) {
           const entry = harnesses.find((item) => item.id === wantedHarness);
           if (entry?.web?.mount) {
@@ -2133,10 +2108,8 @@
       filter = wantedHarness;
       renderFilter();
     }
-    if (sessions.length) {
-      const candidate = filter ? sessions.find((session) => session.harness === filter) : sessions[0];
-      if (candidate) return selectSession(candidate);
-    }
+    const candidate = preferredSession();
+    if (candidate) return selectSession(candidate);
     showEmpty("Start a conversation with a configured harness.");
   }
 

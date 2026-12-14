@@ -1,0 +1,155 @@
+/* This dock lives outside the transcript, including in answers-only mode. */
+.approval.harness-requests {
+  --request-pad: clamp(10px, 2vw, 16px);
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  max-width: 100%;
+  max-height: min(54vh, 38rem);
+  max-height: min(54dvh, 38rem);
+  padding: 0;
+  border: 1px solid color-mix(in srgb, var(--amber) 70%, var(--line));
+  border-radius: 12px;
+  background: var(--panel);
+  color: var(--ink);
+  font-size: 14px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  overflow: hidden;
+  container-type: inline-size;
+}
+.harness-requests[hidden], .harness-requests [hidden] { display: none !important; }
+.control-deck > .harness-requests { margin-inline: 12px; }
+.harness-requests :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.harness-requests :is(.request-body, summary):focus-visible { outline-offset: -2px; }
+.harness-requests :is(.request-body, .request-label, .request-footer) {
+  min-width: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scroll-padding: 8px;
+}
+
+.request-head, .request-label, .request-pager, .request-actions, .request-choices {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.request-head {
+  flex: none;
+  justify-content: space-between;
+  padding: 6px var(--request-pad);
+  background: color-mix(in srgb, var(--amber) 6%, transparent);
+  border-bottom: 1px solid var(--line);
+}
+.request-label {
+  flex-wrap: wrap;
+  gap: 1px 10px;
+  padding-block: 2px;
+  max-height: 10vh;
+  color: var(--muted);
+  font-size: 13px;
+}
+.request-label strong { color: var(--amber); font-weight: 650; }
+.request-label span { unicode-bidi: isolate; }
+.request-pager { flex: none; white-space: nowrap; font-size: 12px; font-variant-numeric: tabular-nums; }
+.request-pager .button { font: 22px/1 var(--font-sans); padding: 0; min-width: 34px; min-height: 34px; }
+
+.request-card { display: flex; flex-direction: column; min-height: 0; margin: 0; }
+.request-body { padding: 10px var(--request-pad); }
+.request-body > * { margin: 0; }
+.request-body > * + * { margin-top: 8px; }
+.request-body h3 { font-size: 15px; font-weight: 600; line-height: 1.4; }
+.request-body h3, .request-text, .request-body pre, .request-details summary {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  unicode-bidi: isolate;
+}
+.request-body pre {
+  padding: 9px 11px;
+  font: 13px/1.5 var(--font-mono);
+  border-radius: 8px;
+  background: var(--bg-soft);
+}
+.request-target { border-left: 2px solid var(--line-strong); }
+.request-details { font-size: 13px; min-width: 0; }
+.request-details summary {
+  cursor: pointer;
+  padding-block: 6px;
+  color: var(--muted);
+  font-weight: 550;
+}
+.request-details summary:hover, .request-details[open] > summary { color: var(--ink); }
+.request-details + .request-details { margin-top: 0; }
+.request-details pre { max-height: none; margin: 4px 0 0; }
+.request-diff .diff-simple { overflow: visible; }
+.request-diff .diff-side pre, .request-diff .diff-block { max-height: none; white-space: pre-wrap; }
+
+.request-field { min-width: 0; border: 0; padding: 0; margin-block: 14px 4px; }
+.request-field legend { max-width: 100%; padding: 0; font-weight: 600; white-space: pre-wrap; }
+.request-field legend span { display: inline-block; margin-inline-start: 8px; font-weight: 400; }
+.request-field .request-text:not(:empty) { margin-top: 2px; }
+.request-other { display: block; margin-top: 8px; font-size: 13px; }
+.request-field .field, .request-choices { margin-top: 6px; }
+.request-field .field { min-width: 0; max-width: 100%; font: inherit; }
+.request-field textarea.field { min-height: 76px; max-height: 20vh; }
+.request-choices { flex-wrap: wrap; gap: 6px; align-items: stretch; }
+.request-choices .config-check {
+  min-width: 0;
+  max-width: 100%;
+  align-items: center;
+  border-color: var(--line);
+  background: var(--bg-soft);
+  cursor: pointer;
+  font-size: 13px;
+  padding: 7px 11px;
+}
+.request-choices .config-check:has(input:checked) {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 9%, var(--bg-soft));
+}
+.request-choices input { margin: 0; width: 16px; height: 16px; }
+.request-choices span { min-width: 0; white-space: pre-wrap; }
+.request-choices small { display: block; margin-top: 2px; font-size: 12px; }
+.request-body .request-field .field:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.request-field .field[aria-invalid] { border-color: var(--red); }
+.request-error { color: var(--red); font-size: 13px; }
+.request-field .request-error:not(:empty) { margin-top: 5px; }
+
+.request-footer {
+  flex: none;
+  max-height: 20vh;
+  border-top: 1px solid var(--line);
+  padding: 9px var(--request-pad);
+}
+.request-status:not(:empty) { margin-bottom: 7px; font-size: 13px; }
+.request-actions { justify-content: flex-end; flex-wrap: wrap; }
+.request-actions .button {
+  min-height: 36px;
+  min-width: 0;
+  max-width: 100%;
+  font-size: 13px;
+  line-height: 1.35;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+@container (max-width: 480px) {
+  .request-label { display: block; }
+  .request-label strong { display: block; }
+  .request-pager, .request-actions { gap: 6px; }
+  .request-actions .button { flex: 1 1 auto; padding-inline: 9px; }
+  .request-diff .diff-simple { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 760px), (pointer: coarse) {
+  .control-deck > .harness-requests { margin-inline: 8px; }
+  .request-pager .button { min-width: 44px; }
+  .request-pager .button, .request-actions .button, .request-choices .config-check { min-height: 44px; }
+  .request-details summary { padding-block: 12px; }
+  .request-field .field { font-size: 16px; }
+  .request-choices input { width: 18px; height: 18px; }
+}
+/* Short landscape viewports: one scroll area instead of three clipped rows. */
+@media (max-height: 500px) {
+  .approval.harness-requests { display: block; overflow: auto; overscroll-behavior: contain; }
+  .harness-requests :is(.request-body, .request-label, .request-footer) { overflow: visible; max-height: none; }
+}

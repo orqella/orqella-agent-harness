@@ -169,6 +169,11 @@ class Handler(BaseHTTPRequestHandler):
                 rest = path[len("/api/sessions/"):]
                 if rest.endswith("/transcript"):
                     session_id = rest[: -len("/transcript")]
+                    if "limit" in query or "before" in query:
+                        return self.send_json(200, manager.transcript(
+                            session_id, limit=(query.get("limit") or ["80"])[0],
+                            before=(query.get("before") or [""])[0],
+                        ))
                     since = (query.get("since") or ["0"])[0]
                     return self.send_json(200, {"events": manager.transcript(session_id, since)})
                 if rest.endswith("/commands"):
@@ -264,20 +269,16 @@ class Handler(BaseHTTPRequestHandler):
                 session_id = parts[0]
                 action = parts[1] if len(parts) > 1 else ""
                 if action == "prompt":
-                    return self.send_json(
-                        200,
-                        manager.prompt(session_id, body.get("text"), body.get("images") or []),
-                    )
+                    return self.send_json(200, manager.turns(session_id).submit(body))
+                if action == "queue":
+                    return self.send_json(200, manager.turns(session_id).change(body))
                 if action == "command":
-                    return self.send_json(
-                        200,
-                        manager.command(
-                            session_id,
-                            str(body.get("name") or ""),
-                            str(body.get("text") or ""),
-                            body.get("images") or [],
-                        ),
-                    )
+                    name = str(body.get("name") or "").strip().lstrip("/")
+                    if not name or any(not c.isascii() or not (c.isalnum() or c in "_.:-") for c in name):
+                        raise ValueError("invalid command name")
+                    return self.send_json(200, manager.turns(session_id).submit({
+                        **body, "text": f"/{name} {body.get('text') or ''}".strip(), "steer": False
+                    }))
                 if action == "cancel":
                     return self.send_json(200, manager.cancel(session_id))
                 if action == "permission":
@@ -285,9 +286,12 @@ class Handler(BaseHTTPRequestHandler):
                         200,
                         manager.resolve_permission(
                             str(body.get("request_id") or ""),
-                            body.get("option_id") or None,
+                            body.get("decision", body.get("option_id") or None),
+                            session_id=session_id,
                         ),
                     )
+                if action == "mode":
+                    return self.send_json(200, manager.mode(session_id, str(body.get("mode_id") or "")))
                 if action == "config":
                     value = body.get("value")
                     return self.send_json(
@@ -387,57 +391,77 @@ class Handler(BaseHTTPRequestHandler):
             if embedded_session:
                 self.stream_embedded(embedded_session)
             else:
-                self.stream_events(session_id, (query.get("since") or ["0"])[0])
-        except (OSError, ValueError):
+                self.stream_events(session_id, (query.get("since") or ["0"])[0],
+                                   (query.get("generation") or [""])[0])
+        except (KeyError, OSError, ValueError):
             pass
         finally:
+            self.close_connection = True
             try:
                 self.connection.close()
             except OSError:
                 pass
 
-    def stream_events(self, session_id, since):
-        subscriber = manager.subscribe(session_id)
+    def stream_events(self, session_id, since, generation=""):
         last = int(since or 0)
+        subscriber, backlog, epoch, high = manager.subscribe(session_id, last, generation)
+        stop = threading.Event()
+        writing = threading.Lock()
+
+        def send(payload, opcode=1):
+            with writing:
+                ws_send(self.connection, payload, opcode)
+
+        def deliver(event):
+            nonlocal last
+            seq = event.get("seq")
+            if (event["type"] == "resync" or subscriber.invalid
+                    or (generation and event["type"] == "reset")
+                    or (generation and seq is not None and seq > last + 1)):
+                send('{"type":"resync"}')
+                return False
+            if seq is not None and seq <= last and event["type"] not in {"reset", "history"}:
+                return True
+            send(json.dumps(event))
+            if seq is not None:
+                last = seq
+            return True
+
         try:
-            backlog = manager.transcript(session_id, last)
             for event in backlog:
-                ws_send(self.connection, json.dumps(event))
-                last = max(last, int(event.get("seq") or 0))
-            ws_send(
-                self.connection,
-                json.dumps({"type": "ready", "session": manager.public_session(manager.get(session_id))}),
-            )
+                if not deliver(event):
+                    return
+            session = manager.public_session(manager.get(session_id))
+            session["last_seq"] = high
+            if not deliver({"type": "ready", "session": session, "generation": epoch}):
+                return
             # Read client frames (close/ping) on a side thread; the main loop
             # only writes events.
-            stop = threading.Event()
-
             def drain():
-                while not stop.is_set():
-                    opcode, payload = ws_read(self.connection)
-                    if opcode is None or opcode == 8:
-                        stop.set()
-                        return
-                    if opcode == 9:
-                        try:
-                            ws_send(self.connection, payload, opcode=10)
-                        except OSError:
-                            stop.set()
+                try:
+                    while not stop.is_set():
+                        opcode, payload = ws_read(self.connection)
+                        if opcode is None or opcode == 8:
                             return
+                        if opcode == 9:
+                            send(payload, opcode=10)
+                except OSError:
+                    pass
+                finally:
+                    stop.set()
+                    subscriber.put_nowait({"type": "close"})
 
             threading.Thread(target=drain, name=f"ws-{session_id}", daemon=True).start()
             while not stop.is_set():
                 try:
                     event = subscriber.get(timeout=25)
                 except queue.Empty:
-                    try:
-                        ws_send(self.connection, b"", opcode=9)
-                    except OSError:
-                        return
+                    send(b"", opcode=9)
                     continue
-                ws_send(self.connection, json.dumps(event))
-                last = max(last, int(event.get("seq") or 0))
+                if stop.is_set() or not deliver(event):
+                    return
         finally:
+            stop.set()
             manager.unsubscribe(session_id, subscriber)
 
     def stream_embedded(self, session):

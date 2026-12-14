@@ -11,6 +11,7 @@ is the module's generic event model.
 """
 import base64
 import json
+import math
 import os
 import threading
 import time
@@ -48,7 +49,11 @@ def base_url(entry, host_home):
 
 def request(entry, host_home, method, path, body=None, timeout=60, start=False):
     if start:
-        return opencode.opencode_api(config(entry), host_home, method, path, body)
+        try:
+            return opencode.opencode_api(config(entry), host_home, method, path, body)
+        except (RuntimeError, OSError, ValueError) as error:
+            # The helper's exception may include a private provider response.
+            raise ServiceError("the harness service could not confirm the request") from error
     if not opencode.configured_base_is_local(config(entry)):
         raise ServiceError("the harness service URL must be loopback")
     data = json.dumps(body).encode() if body is not None else None
@@ -61,10 +66,9 @@ def request(entry, host_home, method, path, body=None, timeout=60, start=False):
         with urlopen(request, timeout=timeout) as response:
             output = response.read().decode()
     except HTTPError as error:
-        detail = error.read().decode(errors="replace").strip()
-        raise ServiceError(detail[-800:] or f"harness service returned HTTP {error.code}") from error
+        raise ServiceError(f"harness service returned HTTP {error.code}") from error
     except Exception as error:
-        raise ServiceError(f"could not reach the harness service: {error}") from error
+        raise ServiceError("could not reach the harness service") from error
     return json.loads(output) if output.strip() else {}
 
 
@@ -86,10 +90,10 @@ def events(entry, host_home):
     with urlopen(request, timeout=3600) as response:
         for raw in response:
             line = raw.decode("utf-8", "replace").rstrip("\n")
-            if not line.startswith("data: "):
+            if not line.startswith("data:"):
                 continue
             try:
-                payload = json.loads(line[6:])
+                payload = json.loads(line[5:])
             except ValueError:
                 continue
             if isinstance(payload, dict):
@@ -357,9 +361,9 @@ def interrupt(entry, host_home, session_id):
 
 
 def prompt(entry, host_home, session_id, text, images=None, delivery=None):
-    body = {"text": text, "resume": True}
-    if delivery:
-        body["delivery"] = delivery
+    # V2 defaults to steering, including when a different client starts a
+    # turn between our idle check and the POST.
+    body = {"text": text, "resume": True, "delivery": delivery or "queue"}
     files = []
     for image in images or []:
         if not isinstance(image, dict) or not image.get("data"):
@@ -445,9 +449,102 @@ def reply_permission(entry, host_home, session_id, request_id, reply):
         host_home,
         "POST",
         f"/api/session/{quote(session_id, safe='')}/permission/{quote(request_id, safe='')}/reply",
-        {"reply": reply},
+        {"decision": reply},
     )
     return True
+
+
+def pending_requests(entry, host_home, session_id, form=False):
+    """A failed or malformed snapshot must never be treated as an empty one."""
+    kind = "form" if form else "permission"
+    path = f"/api/session/{quote(session_id, safe='')}/{kind}"
+    rows = request(entry, host_home, "GET", path, timeout=5).get("data")
+    if not isinstance(rows, list) or not all(
+        isinstance(row, dict) and row.get("sessionID") == session_id and row.get("id")
+        for row in rows
+    ):
+        raise ServiceError("invalid pending request list")
+    return rows
+
+
+def reply_form(entry, host_home, session_id, request_id, answer):
+    path = f"/api/session/{quote(session_id, safe='')}/form/{quote(request_id, safe='')}"
+    if answer is None:
+        request(entry, host_home, "DELETE", path)
+    else:
+        request(entry, host_home, "POST", path + "/reply", {"answer": answer})
+    return True
+
+
+def form_schema(fields):
+    """Project visible questions only. Never send external URLs or private defaults."""
+    schema = {"type": "object", "properties": {}, "required": [], "additionalProperties": False}
+    for field in fields:
+        if not isinstance(field, dict) or field.get("hidden"):
+            continue
+        key, kind = field.get("key"), field.get("type")
+        if not isinstance(key, str) or not key or key in ("__proto__", "constructor", "prototype"):
+            continue
+        if kind not in ("string", "boolean", "integer", "number", "multiselect"):
+            continue
+        prop = {"type": "array" if kind == "multiselect" else kind}
+        for name in ("title", "description", "format", "pattern", "placeholder"):
+            if isinstance(field.get(name), str):
+                prop[name] = field[name]
+        for name in ("minimum", "maximum", "minLength", "maxLength", "minItems", "maxItems"):
+            if type(field.get(name)) in (int, float) and math.isfinite(field[name]):
+                prop[name] = field[name]
+        options = [
+            item for item in field.get("options") or []
+            if isinstance(item, dict) and isinstance(item.get("value"), str)
+        ]
+        target = prop
+        if kind == "multiselect":
+            target = prop["items"] = {"type": "string"}
+            prop["uniqueItems"] = True
+        if options:
+            values = [item["value"] for item in options]
+            target["examples" if field.get("custom") else "enum"] = values
+            target["enumNames"] = [
+                item["label"] if isinstance(item.get("label"), str) else item["value"]
+                for item in options
+            ]
+        if "default" in field and _valid_answer(prop, field["default"]):
+            prop["default"] = field["default"]
+        schema["properties"][key] = prop
+        if field.get("required") and not field.get("when"):
+            schema["required"].append(key)
+    return schema
+
+
+def _valid_answer(prop, value):
+    kind = prop["type"]
+    if kind == "array":
+        return (isinstance(value, list)
+                and prop.get("minItems", 0) <= len(value) <= prop.get("maxItems", math.inf)
+                and all(_valid_answer(prop["items"], item) for item in value)
+                and len(set(value)) == len(value))
+    if kind == "boolean":
+        return type(value) is bool
+    if kind in ("integer", "number"):
+        return (type(value) in (int, float) and math.isfinite(value)
+                and (kind == "number" or int(value) == value)
+                and prop.get("minimum", -math.inf) <= value <= prop.get("maximum", math.inf))
+    return (isinstance(value, str) and ("enum" not in prop or value in prop["enum"])
+            and prop.get("minLength", 0) <= len(value) <= prop.get("maxLength", math.inf))
+
+
+def form_answer(schema, decision):
+    action = decision.get("action") if isinstance(decision, dict) else None
+    if action in ("cancel", "decline"):
+        return None
+    content = decision.get("content", {}) if action == "accept" else None
+    props = schema["properties"]
+    if not props or not isinstance(content, dict) or not all(
+        key in content for key in schema["required"]
+    ) or not all(key in props and _valid_answer(props[key], value) for key, value in content.items()):
+        raise ValueError("invalid form response")
+    return content
 
 
 def model_context(entry, host_home, model):
@@ -466,7 +563,7 @@ def model_context(entry, host_home, model):
         return cached[1].get((provider, model_id), 0)
     index = {}
     try:
-        rows = request(entry, host_home, "GET", "/api/model").get("data") or []
+        rows = request(entry, host_home, "GET", "/api/model", timeout=5).get("data") or []
         for row in rows:
             if not isinstance(row, dict):
                 continue

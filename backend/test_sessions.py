@@ -159,29 +159,18 @@ class SessionManagerTests(unittest.TestCase):
         self.assertEqual(self.manager.read_text(inside), "ok")
         self.last_session = created
 
-    def test_prompt_while_working_is_allowed(self):
+    def test_prompt_while_working_is_queued_until_success(self):
         created = self.manager.create("mock", self.workspace)
         session_id = created["id"]
 
-        class FakeConnection:
-            capabilities = {"loadSession": True}
-            sessions = {created["harness_session_id"]: {}}
-
-            def session_capabilities(self):
-                return {}
-
-            def roots(self, _session_id):
-                return [self_workspace]
-
-            def prompt(self, _session_id, _blocks):
-                return {"stopReason": "end_turn"}
-
-        self_workspace = self.workspace
-        fake = FakeConnection()
-        self.manager.connection = lambda _harness: fake
+        self.manager.connection("mock").prompt = mock.Mock(return_value={"stopReason": "end_turn"})
         self.manager.sessions[session_id]["status"] = "working"
-        self.manager.prompt(session_id, "steer")
-        self.assertTrue(wait_for(lambda: self.manager.sessions[session_id]["status"] == "idle"))
+        result = self.manager.turns(session_id).submit({"text": "steer"})
+        self.assertTrue(result["queued"])
+        self.assertFalse(self.session_events(session_id, "message"))
+        self.manager.set_status(session_id, "idle")
+        self.manager._complete_turn(session_id, True)
+        self.assertTrue(wait_for(lambda: self.session_events(session_id, "turn_end")))
         self.assertTrue(any(
             event.get("type") == "message"
             and event.get("role") == "user"
@@ -189,6 +178,87 @@ class SessionManagerTests(unittest.TestCase):
             for event in self.manager.events[session_id]
         ))
         self.assertFalse(self.session_events(session_id, "error"))
+
+    def test_queue_edit_reconnect_idempotence_and_permissions(self):
+        row = self.manager.create("mock", self.workspace)
+        sid = row["id"]
+        turns = self.manager.turns(sid)
+        first = {"text": "start", "client_id": "one"}
+        turns.submit(first)
+        request = self.wait_for_permission(sid)
+        with self.assertRaises(KeyError):
+            self.manager.resolve_permission(request, "allow", session_id="wrong")
+        with self.assertRaises(ValueError):
+            self.manager.resolve_permission(request, "allow_always", session_id=sid)
+        self.assertTrue(turns.submit(first)["duplicate"])
+        queued = turns.submit({"text": "next", "client_id": "two"})
+        self.assertTrue(queued["queued"])
+        with self.assertRaises(ValueError):
+            turns.submit({"text": "unsupported", "steer": True})
+        with self.assertRaises(ValueError):
+            turns.submit({"images": [{"data": "abcd"}]})
+        edit = {"action": "edit", "id": "two", "revision": queued["queue"]["revision"], "text": "edited"}
+        turns.change(edit)
+        with self.assertRaises(ValueError):
+            turns.change({**edit, "action": "remove"})
+        public = self.manager.public_session(self.manager.get(sid))
+        self.assertEqual(public["pending"][0]["request_id"], request)
+        self.assertEqual(public["queue"]["items"][0]["text"], "edited")
+        self.assertNotIn("queue", self.manager.list()[0])
+        self.manager.resolve_permission(request, "allow", session_id=sid)
+        self.assertTrue(wait_for(lambda: request not in self.manager.pending_permissions))
+        second = self.wait_for_permission(sid)
+        self.manager.resolve_permission(second, "reject", session_id=sid)
+        self.assertTrue(wait_for(lambda: self.manager.get(sid)["status"] == "idle"))
+        self.assertEqual([(e["client_id"], e["content"]["text"])
+                          for e in self.session_events(sid, "message") if e["role"] == "user"],
+                         [("one", "start"), ("two", "edited")])
+        self.assertFalse(turns.snapshot()["items"])
+        self.assertFalse(any(e["type"] == "queue" for e in self.manager.transcript(sid)))
+
+    def test_cancel_pauses_followups_and_ambiguous_delivery_does_not_retry(self):
+        sid = self.manager.create("mock", self.workspace)["id"]
+        turns = self.manager.turns(sid)
+        turns.submit({"text": "start"})
+        self.wait_for_permission(sid)
+        turns.submit({"text": "hold", "client_id": "next"})
+        self.manager.cancel(sid)
+        self.assertTrue(wait_for(lambda: turns.snapshot()["paused"]))
+        self.assertEqual(len([m for m in self.session_events(sid, "message") if m["role"] == "user"]), 1)
+        with mock.patch.object(self.manager, "prompt", side_effect=TimeoutError) as prompt:
+            state = turns.change({"action": "resume", "revision": turns.snapshot()["revision"]})
+            self.assertIn("unconfirmed", state["paused"])
+            self.manager._complete_turn(sid, True)
+            self.assertEqual(prompt.call_count, 1)
+            turns.change({"action": "remove", "id": "next", "revision": state["revision"]})
+        self.assertFalse(turns.snapshot()["items"])
+
+    def test_recycled_process_local_id_never_redirects_old_conversation(self):
+        first = self.manager.create("mock", self.workspace)
+        old = self.manager.connections["mock"]
+        old.close()
+        second = self.manager.create("mock", self.workspace)
+        self.assertEqual(first["harness_session_id"], second["harness_session_id"])
+        sid = second["harness_session_id"]
+        self.assertEqual(self.manager.find_by_harness_session(sid, "mock")["id"], second["id"])
+        self.assertTrue(self.manager.public_session(self.manager.get(first["id"]))["features"]["read_only"])
+        with self.assertRaisesRegex(ValueError, "read-only"):
+            self.manager.turns(first["id"]).submit({"text": "do not redirect"})
+        self.manager.delete(first["id"])
+        self.assertIn(sid, self.manager.connections["mock"].sessions)
+        self.manager.delete(second["id"], native=False)
+        self.assertNotIn(sid, self.manager.connections["mock"].sessions)
+
+    def test_load_only_reconnect_does_not_append_a_second_history(self):
+        row = self.manager.create("mock", self.workspace)
+        sid = row["id"]
+        self.manager.refresh(sid)
+        self.manager.connections["mock"].close()
+        connection = self.manager.connection("mock")
+        connection.capabilities["sessionCapabilities"].pop("resume")
+        self.manager.resume(sid)
+        texts = [e["content"]["text"] for e in self.session_events(sid, "message")]
+        self.assertEqual(texts, ["replayed history"])
 
     def use_service_registry(self):
         self.manager.registry = {
@@ -379,11 +449,10 @@ class SessionManagerTests(unittest.TestCase):
         prompt.assert_called_once()
         self.assertEqual(prompt.call_args.args[1], "/init extra")
 
-    def test_acp_commands_offer_compact_when_not_advertised(self):
+    def test_acp_does_not_suggest_unadvertised_commands(self):
         created = self.manager.create("mock", self.workspace)
         commands = self.manager.commands(created["id"])["commands"]
-        self.assertEqual(commands[0]["name"], "compact")
-        self.assertTrue(commands[0]["suggested"])
+        self.assertEqual(commands, [])
 
     def test_service_commands_and_command_execution(self):
         self.use_service_registry()

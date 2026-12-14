@@ -51,7 +51,8 @@ configuration. Review the permission sheet before installing.
 | Codex CLI | `codex-acp` on `PATH`, or the npx fallback. Sign in with `codex login`. |
 | Gemini CLI | `gemini` on `PATH` (runs `gemini --acp`). Sign in with `gemini`. |
 | GitHub Copilot CLI | `copilot` on `PATH` (runs `copilot --acp`). Sign in with `copilot`. |
-| Custom | Any command. Put `{prompt}` in an argument, or the prompt is appended. |
+| Custom ACP | Any ACP v1 agent or adapter over stdio. Supply the executable and arguments separately. |
+| One-shot command | Put `{prompt}` in an argument, or the prompt is appended. |
 
 **Settings → Agents** probes each agent and lets you edit, disable, or add one.
 Enable **Allow adapter fallback (npx)** there to use the npx adapters; it needs
@@ -59,17 +60,29 @@ Node and network access on first run.
 
 ## The workspace
 
-- **Sessions** are scoped to a folder and keep their own transcript, model,
-  mode, and process.
-- **History** shows sessions the agent already knows about. Opening one adopts
-  it into Orqella and replays its transcript.
-- **Tool calls and thinking** are collapsible. **Alt+E** or **Ctrl+Shift+E**
-  expands or collapses everything; **Thoughts** and **Tools** hide the blocks.
-- **Slash commands** come from the agent, plus `/compact`. Type `/` to browse
-  them, or send any command directly.
-- **Approvals, plans, diffs, and terminals** appear in the transcript. Use
-  **Stop** to cancel a turn; sending while the agent works steers it when the
-  agent supports steering.
+- **Sessions** keeps the selected conversation, active work and drafts in view.
+  Inactive conversations move to **History**. Search covers both lists by title,
+  agent or folder. **Find agent history** asks installed agents for sessions
+  they can list. Opening one imports its history when supported. An agent that
+  cannot reopen a session leaves a readable local transcript.
+- **Compact** groups related activity. Use **Expanded** for details or
+  **Answers only** to minimize activity. **Alt+E** or **Ctrl+Shift+E**
+  expands or collapses everything.
+  Scroll up to read earlier messages; **Latest** resumes following the stream.
+- On mobile, **Enter** inserts a new line. Tap **Send** or **Queue** to submit.
+  On desktop, **Enter** submits and **Shift+Enter** inserts a new line. Edit or remove
+  queued messages from any connected Orqella client. A successful turn releases
+  the next message. After cancellation, failure or uncertain delivery, check
+  the transcript before resuming the queue. **Steer now**, when offered, sends
+  input into the running turn instead. **Stop** requests cancellation.
+- **Working…** appears below the latest message while the agent runs, including
+  in **Answers only**. It clears when the agent finishes or needs your input.
+- **Approvals and questions** stay above the prompt in every view. Other
+  devices see outstanding requests too. **Details** opens the inspector on
+  narrow screens. Plans, file details, tool output, reasoning, usage, image
+  input, model and mode controls depend on what the agent reports.
+- **Slash commands** come from the agent or managed service. Type `/` to
+  browse them. Use **Options** for additional settings and keyboard shortcuts.
 - **Startup destination** is set in **Settings → Modules → Agent Harness**. A
   visit from the sidebar can open this workspace, an agent Web UI, or an
   embedded TUI. Conversation links always open the Orqella workspace.
@@ -101,6 +114,8 @@ not sandbox it.
   secrets from the daemon environment instead of pasting them.
 - Transcripts are local, included in `orqella backup`, and kept for 30 days by
   default. Deleting a session removes its transcript.
+- Drafts stay in memory in the open workspace. Queued messages stay in hub
+  memory until sent or removed; restarting the sidecar discards the queue.
 
 ## Troubleshooting
 
@@ -111,8 +126,7 @@ not sandbox it.
   confirm its service is running.
 - **TUI does not start:** confirm the terminal command is on `PATH` and the
   session folder exists.
-- **An agent seems stuck:** it may be waiting for an approval. Answer it in the
-  transcript or approval bar.
+- **An agent seems stuck:** check for an approval or question above the prompt.
 
 ## Development
 

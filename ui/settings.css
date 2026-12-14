@@ -2,20 +2,28 @@ html, body { height: auto; min-height: 0; overflow: visible; }
 
 .settings { padding: 18px 20px 28px; display: flex; flex-direction: column; gap: 14px; max-width: 1120px; }
 #harnessList { display: flex; flex-direction: column; gap: 14px; }
-#registrySection[hidden] { display: none !important; }
+#registrySection, #harnessList { width: 100%; }
+#registrySection[hidden], #customDelegation[hidden] { display: none !important; }
+#customForm { gap: 12px; }
+#customForm h2, #status { margin: 0; }
+#customError { color: var(--red); }
 .settings-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; flex-wrap: wrap; }
 .settings-head h1 { margin: 0 0 4px; font-size: 20px; }
 .harness-card { display: flex; flex-direction: column; gap: 12px; }
-.harness-title { align-items: center; }
-.harness-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px 14px; }
+.harness-title { align-items: center; overflow-wrap: anywhere; min-width: 0; }
+.harness-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); gap: 10px 14px; }
+#customForm .harness-fields { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.custom-args { grid-column: span 2; }
 .harness-fields .wide { grid-column: 1 / -1; }
-.harness-fields label { display: flex; flex-direction: column; gap: 4px; }
+.harness-fields label { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .harness-flags { gap: 18px; flex-wrap: wrap; }
 .harness-flags .config-check { max-width: 320px; }
 #status.ok { color: var(--mint); }
 #status.bad { color: var(--red); }
 @media (max-width: 720px) {
   .settings { padding: 14px; }
+  #customForm .harness-fields { grid-template-columns: minmax(0, 1fr); }
+  .custom-args { grid-column: auto; }
 }
 
 .web-fields { border-top: 1px solid var(--line); padding-top: 10px; }

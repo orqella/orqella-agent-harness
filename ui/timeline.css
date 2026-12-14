@@ -1,0 +1,132 @@
+/* Conversation typography and the activity rail. The workspace sizes the column. */
+.tl-part {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  color: var(--ink);
+  font-size: 15px;
+  line-height: 1.55;
+}
+.tl-part[hidden], .tl-part [hidden] { display: none !important; }
+.tl-plain { white-space: pre-wrap; }
+.tl-prompt {
+  margin-block: 8px 6px;
+  padding: 13px 18px;
+  background: var(--panel);
+  border-left: 3px solid var(--accent);
+  border-radius: 3px 10px 10px 3px;
+}
+.tl-prompt:first-child { margin-top: 0; }
+.tl-prose .message-body { font-size: inherit; line-height: inherit; }
+.tl-result { font-size: 16px; }
+.tl-part .message-body > :first-child { margin-top: 0; }
+.tl-part .message-body > :last-child { margin-bottom: 0; }
+.tl-part .message-body :not(pre) > code, .tl-label code {
+  font: .92em/1.55 var(--font-mono);
+  color: var(--accent);
+  background: none;
+  padding: 0;
+  overflow-wrap: anywhere;
+}
+.tl-part .message-body pre { max-width: 100%; }
+.tl-note, .tl-path { color: var(--muted); font-size: 13px; }
+.tl-note { padding-block: 4px; }
+.tl-note button { margin-inline-start: 10px; }
+.tl-path { font: 12px/1.5 var(--font-mono); }
+.tl-image {
+  display: block;
+  margin-block: 6px;
+  max-width: 100%;
+  max-height: 360px;
+  object-fit: contain;
+  border-radius: 8px;
+}
+.tl-flow {
+  border-left: 1px solid var(--line);
+  padding-left: 11px;
+  margin: 3px 0 4px 6px;
+  font-size: 14px;
+}
+.tl-flow details { min-width: 0; margin-block: 2px; }
+.tl-flow summary {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 6px 8px;
+  min-height: 37px;
+  list-style: none;
+  border-radius: 7px;
+  color: var(--muted);
+  font: inherit;
+  cursor: pointer;
+}
+.tl-flow summary::-webkit-details-marker { display: none; }
+.tl-flow summary::before {
+  content: "";
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin: 0 6px 0 1px;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(-45deg);
+}
+.tl-flow details[open] > summary::before { transform: rotate(45deg); }
+.tl-flow summary:hover { background: color-mix(in srgb, var(--accent) 8%, transparent); }
+.tl-flow summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.tl-label { min-width: 0; color: var(--ink); }
+.tl-state {
+  flex: none;
+  max-width: 42%;
+  margin-left: auto;
+  text-align: right;
+  font: 12px/1.5 var(--font-mono);
+  color: var(--muted);
+}
+.tl-done > summary .tl-state { color: var(--mint); }
+.tl-tool:is([data-status="running"], [data-status="streaming"], [data-status="in_progress"]) > summary .tl-state {
+  color: var(--accent);
+}
+.tl-error, .tl-error > summary, .tl-error > summary .tl-state { color: var(--red); }
+.tl-error > summary .tl-state { text-transform: capitalize; }
+.tl-thought > summary, .tl-thought > summary .tl-label {
+  color: color-mix(in srgb, var(--accent) 64%, var(--ink));
+}
+.tl-detail { margin: 4px 0 10px 27px; min-width: 0; }
+.tl-thought > .tl-detail {
+  padding: 2px 14px;
+  color: var(--muted);
+  border-left: 2px solid var(--line);
+  font-size: 14px;
+}
+.tl-group > .tl-detail, .tl-child > .tl-detail { font-size: 13px; }
+.tl-group summary, .tl-input > summary { min-height: 30px; padding-block: 4px; }
+.tl-input > summary { font-size: 12px; }
+.tl-child > .tl-detail > .tl-part { margin-block: 8px; font-size: 14px; }
+.tl-log, .tl-diff pre {
+  max-width: 100%;
+  max-height: min(40vh, 360px);
+  margin: 4px 0 8px;
+  padding: 10px 14px;
+  overflow: auto;
+  background: var(--bg-soft);
+  border-radius: 8px;
+  color: var(--ink);
+  font: 12.5px/1.55 var(--font-mono);
+  tab-size: 4;
+}
+.tl-log { white-space: pre-wrap; overflow-wrap: anywhere; }
+.tl-diff .diff-block > span { display: inline; }
+.tl-diff .diff-add { color: var(--mint); }
+.tl-diff .diff-remove { color: var(--red); }
+@media (max-width: 660px) {
+  .tl-part { font-size: 14px; }
+  .tl-result { font-size: 15px; }
+  .tl-prompt { padding: 10px 12px; }
+  .tl-flow { margin-left: 0; padding-left: 4px; font-size: 13px; }
+  .tl-flow summary { gap: 6px; padding: 8px 4px; min-height: 42px; }
+  .tl-state { font-size: 11px; }
+  .tl-detail { margin-left: 12px; }
+  .tl-log, .tl-diff pre { font-size: 12px; padding: 8px; }
+  .tl-diff .diff-simple { grid-template-columns: minmax(0, 1fr); }
+}

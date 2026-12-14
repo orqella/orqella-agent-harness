@@ -7,6 +7,8 @@
   <link rel="stylesheet" href="/assets/theme.css">
   <link rel="stylesheet" href="/assets/module.css">
   <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="timeline.css">
+  <link rel="stylesheet" href="requests.css">
 </head>
 <body>
   <section class="startup-shell" id="startupShell" hidden>
@@ -49,10 +51,11 @@
       <div class="harness-heading">
         <p class="eyebrow">Agent harness</p>
         <h1 id="title">Workspace</h1>
-        <span class="chip" id="statusChip">idle</span>
+        <span class="chip" id="statusChip" hidden></span>
         <span class="chip model-chip" id="modelChip" hidden></span>
       </div>
       <div class="row wrap harness-actions">
+        <button class="button ghost small-button" id="detailsToggle" type="button" aria-expanded="false" aria-controls="details">Details</button>
         <button class="button ghost small-button mobile-only" id="sessionsButton" type="button" aria-expanded="false" aria-controls="rail">Sessions</button>
       </div>
     </header>
@@ -62,44 +65,66 @@
       <aside class="harness-rail" id="rail">
         <div class="rail-head">
           <select class="field" id="harnessFilter" aria-label="Filter by harness"><option value="">All harnesses</option></select>
+          <input type="search" class="field" id="search" aria-label="Search sessions" placeholder="Search sessions or folders">
           <button class="button ghost small-button mobile-only rail-close" id="closeRail" type="button">Close</button>
         </div>
         <div class="session-list" id="sessionList"></div>
         <p class="small muted rail-note" id="railNote"></p>
         <div class="rail-actions">
           <button class="button small-button" id="railNew" type="button">New session</button>
+          <button class="button ghost small-button" id="discover" type="button">Find agent history</button>
           <button class="button ghost small-button" id="railRefresh" type="button">Refresh sessions</button>
         </div>
       </aside>
 
       <section class="harness-main">
-        <div class="transcript" id="transcript" aria-live="polite"></div>
+        <div class="transcript" id="transcript" aria-label="Conversation" tabindex="0">
+          <div id="messages"></div>
+          <div class="turn-progress" id="turnProgress" hidden>
+            <span id="turnLabel" role="status"></span>
+            <span id="turnDetail"></span>
+            <span id="elapsed" hidden></span>
+          </div>
+        </div>
         <div class="empty-harness" id="empty" hidden>
           <p class="eyebrow">No conversation selected</p>
           <h2>Start with a harness</h2>
-          <p class="muted small">Pick a configured harness, choose a folder, and describe the work. OpenCode opens its own workspace; ACP harnesses render here.</p>
+          <p class="muted small">Pick a configured harness, choose a folder, and describe the work.</p>
           <button class="button" id="emptyNew" type="button">New session</button>
         </div>
 
-        <form class="composer" id="composer" hidden>
-          <div class="command-menu" id="commandMenu" hidden></div>
+        <div class="control-deck" id="deck" hidden>
+          <button class="button small-button" id="latest" type="button" hidden>↓ Latest</button>
+          <div class="composer-meta small">
+            <span id="agentName"></span><span role="status" id="activity"></span>
+            <div id="quickConfigs" class="row"></div>
+            <select id="density" class="field" aria-label="Conversation density">
+              <option value="compact">Compact</option>
+              <option value="expanded">Expanded</option>
+              <option value="answer">Answers only</option>
+            </select>
+          </div>
+          <div id="queued" hidden></div>
           <div class="approval" id="approval" hidden></div>
+          <div class="command-menu" id="commandMenu" hidden></div>
+        <form class="composer" id="composer" hidden>
           <div class="composer-input">
-            <textarea class="field" id="prompt" rows="2" placeholder="Describe the next step…" aria-label="Prompt"></textarea>
+            <textarea class="field" id="prompt" rows="2" enterkeyhint="enter" placeholder="Describe the next step…" aria-label="Prompt"></textarea>
             <div class="composer-buttons">
               <button class="button ghost small-button" id="stop" type="button" hidden>Stop</button>
+              <button class="button ghost small-button" id="steer" type="button" hidden>Steer now</button>
               <button class="button" id="send" type="submit">Send</button>
             </div>
           </div>
           <div class="composer-tools" id="composerTools">
             <div class="composer-section" id="composerConfigSection" hidden>
-              <p class="eyebrow">Session options</p>
+              <p class="eyebrow">Session</p>
               <div class="row wrap configs" id="configs"></div>
             </div>
             <div class="composer-section">
-              <p class="eyebrow">Hotkeys</p>
+              <p class="eyebrow">Options</p>
               <div class="hotkey-list" id="hotkeyList">
-                <button class="hotkey" type="button" data-hotkey="send"><span class="hotkey-action">Send message</span><span class="hotkey-keys"><kbd>Enter</kbd></span></button>
+                <button class="hotkey" type="button" data-hotkey="send"><span class="hotkey-action" id="sendAction">Send message</span><span class="hotkey-keys"><kbd>Enter</kbd></span></button>
                 <button class="hotkey" type="button" data-hotkey="newline"><span class="hotkey-action">New line</span><span class="hotkey-keys"><kbd>Shift</kbd><span class="hotkey-plus">+</span><kbd>Enter</kbd></span></button>
                 <button class="hotkey" type="button" data-hotkey="toggle-all" title="Alt+E, or Ctrl/Cmd+Shift+E"><span class="hotkey-action">Expand or collapse all</span><span class="hotkey-keys"><kbd>Alt</kbd><span class="hotkey-plus">+</span><kbd>E</kbd></span></button>
                 <button class="hotkey" type="button" data-hotkey="command"><span class="hotkey-action">Command menu</span><span class="hotkey-keys"><kbd>/</kbd></span></button>
@@ -109,13 +134,9 @@
           </div>
           <div class="composer-bar">
             <div class="composer-left">
-              <button class="button ghost small-button" id="optionsToggle" type="button" aria-expanded="false" aria-controls="composerTools" title="Keyboard shortcuts, actions, and session options">Hotkeys</button>
+              <button class="button ghost small-button" id="optionsToggle" type="button" aria-expanded="false" aria-controls="composerTools" title="Actions and session options">Options</button>
               <button class="button ghost small-button" id="attachButton" type="button" title="Attach an image"><span id="imageName">Attach</span></button>
               <input type="file" id="imageInput" accept="image/*" hidden>
-            </div>
-            <div class="view-toggles">
-              <button class="view-toggle" id="toggleThoughts" type="button" aria-pressed="false" title="Hide thoughts">Thoughts</button>
-              <button class="view-toggle" id="toggleTools" type="button" aria-pressed="false" title="Hide tool calls">Tools</button>
             </div>
             <div class="composer-status">
               <button class="link-button small" id="resume" type="button" hidden>Resume session</button>
@@ -127,12 +148,18 @@
           </div>
           <p class="small bad" id="composerError" hidden></p>
         </form>
+        </div>
       </section>
 
-      <aside class="harness-side">
+      <aside class="harness-side" id="details">
+        <button class="button ghost small-button" id="closeDetails" type="button">Close details</button>
         <details class="side-card" open>
           <summary>Plan</summary>
           <div class="side-body" id="plan"><p class="small muted">No plan yet.</p></div>
+        </details>
+        <details class="side-card" open hidden id="filesSection">
+          <summary>Files mentioned</summary>
+          <div class="side-body mono" id="files"></div>
         </details>
         <details class="side-card">
           <summary>Session</summary>
@@ -184,6 +211,8 @@
 
   <script src="vendor/markdown.js"></script>
   <script src="common.js"></script>
+  <script src="timeline.js"></script>
+  <script src="requests.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

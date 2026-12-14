@@ -17,8 +17,9 @@
         <h1 id="settingsTitle">Agent Harness settings</h1>
         <p class="small muted" id="settingsIntro">Loading settings…</p>
       </div>
-      <div class="row"><button class="button ghost small-button" id="reload" type="button">Reload</button><button class="button small-button" id="save" type="button">Save settings</button></div>
+      <div class="row"><button class="button ghost small-button" id="reload" type="button">Reload</button><button class="button small-button" id="save" type="button" disabled>Save settings</button></div>
     </header>
+    <p class="small muted" id="status" aria-live="polite"></p>
 
     <article class="card flat" id="startupCard" hidden>
       <div class="row spread"><h2>Opening Agent Harness</h2><span class="small muted">Startup destination</span></div>
@@ -29,23 +30,31 @@
     </article>
 
     <div id="registrySection" class="stack" hidden>
-      <div id="harnessList" class="stack"></div>
-
-      <article class="card flat">
-        <div class="row spread"><h2>Add a custom harness</h2><span class="small muted">exec</span></div>
-        <p class="small muted" style="margin:8px 0 12px">A custom harness runs a command once per prompt. Use <span class="mono">{prompt}</span> in an argument, or the prompt is appended. JSON output is scanned for <span class="mono">session_id</span>, <span class="mono">thread_id</span>, or <span class="mono">conversation_id</span>.</p>
-        <div class="form-grid">
-          <label><span class="form-label">ID</span><input class="field" id="customId" placeholder="my-agent" autocomplete="off"></label>
-          <label><span class="form-label">Label</span><input class="field" id="customLabel" placeholder="My agent" autocomplete="off"></label>
-          <label><span class="form-label">Command</span><input class="field" id="customCommand" placeholder="/path/to/agent" autocomplete="off"></label>
-          <label><span class="form-label">Arguments</span><input class="field" id="customArgs" placeholder="--print {prompt}" autocomplete="off"></label>
+      <form id="customForm" class="card flat stack-sm" autocomplete="off">
+        <h2>Add a custom harness</h2>
+        <div class="form-grid harness-fields">
+          <label><span class="form-label">Harness type</span>
+            <select class="field" id="customKind" aria-describedby="customHelp">
+              <option value="acp">ACP over stdio</option>
+              <option value="exec">One-shot command</option>
+            </select>
+          </label>
+          <label><span class="form-label">ID</span><input class="field" id="customId" placeholder="my-agent" maxlength="64" spellcheck="false"></label>
+          <label><span class="form-label">Label</span><input class="field" id="customLabel" placeholder="My agent" maxlength="80"></label>
+          <p class="wide small muted" id="customHelp"></p>
+          <label><span class="form-label">Command</span><input class="field mono" id="customCommand" placeholder="/path/to/agent" spellcheck="false"></label>
+          <label class="custom-args"><span class="form-label">Arguments</span><input class="field mono" id="customArgs" aria-describedby="argsHelp" spellcheck="false"></label>
+          <p class="wide small muted" id="argsHelp">Separate arguments with spaces. Use single or double quotes for spaces within an argument, e.g. <code>--profile "My team"</code>. No shell expansion.</p>
         </div>
-        <p class="small bad" id="customError" hidden></p>
-        <div class="row" style="margin-top:12px"><button class="button" id="addCustom" type="button">Add harness</button></div>
-      </article>
+        <div id="customDelegation" class="row wrap harness-flags"></div>
+        <p class="small bad" id="customError" role="alert" hidden></p>
+        <div class="row wrap">
+          <button class="button" id="addCustom" type="submit" disabled>Add harness</button>
+          <span class="small muted">Save settings to apply changes.</span>
+        </div>
+      </form>
+      <div id="harnessList" class="stack"></div>
     </div>
-
-    <p class="small muted" id="status" aria-live="polite"></p>
   </main>
   <script src="vendor/markdown.js"></script>
   <script src="common.js"></script>
