@@ -1,14 +1,51 @@
 """Registry validation and driver resolution tests."""
 import os
 import sys
+import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import registry
+from sessions import SessionManager
 
 
 class RegistryTests(unittest.TestCase):
+    def test_first_launch_seed_and_unavailable_choice_survive_restart(self):
+        with tempfile.TemporaryDirectory() as root, mock.patch("opencode_service.healthy", return_value=False):
+            first = SessionManager(root, {"default_harness": "codex"})
+            try:
+                saved = first.registry_value()
+                self.assertEqual(saved["default"], "codex")
+                saved["harnesses"].append({"id": "mine", "command": "absent-optional-harness"})
+                saved["default"] = "mine"
+                first.set_registry(saved)
+            finally:
+                first.close()
+            again = SessionManager(root, {"default_harness": "gemini"})
+            try:
+                with mock.patch.object(registry.subprocess, "run") as run:
+                    self.assertEqual(again.registry_value()["default"], "mine")
+                    inventory = again.harnesses()
+                    run.assert_not_called()
+                self.assertEqual(inventory["default"], "mine")
+                self.assertFalse(next(row for row in inventory["harnesses"] if row["id"] == "mine")["installed"])
+                with mock.patch.object(again.store, "write_json", side_effect=OSError("disk full")):
+                    with self.assertRaises(OSError):
+                        again.set_registry(dict(saved, default="gemini"))
+                self.assertEqual(again.registry_value()["default"], "mine")
+            finally:
+                again.close()
+
+    def test_explicit_probe_only_uses_host_environment(self):
+        with mock.patch.dict(os.environ, {"ORQELLA_HOST_HOME": "/example", "ORQELLA_MODULE_TOKEN": "fixture"}), \
+             mock.patch.object(registry.subprocess, "run", return_value=mock.Mock(stdout="v1", stderr="", returncode=0)) as run:
+            self.assertEqual(registry.probe({"command": sys.executable})["version"], "v1")
+        env = run.call_args.kwargs["env"]
+        self.assertFalse(any(key.startswith("ORQELLA_") for key in env))
+        self.assertEqual(env["HOME"], "/example")
+
     def test_default_registry_is_normalized(self):
         value = registry.normalize(registry.default_registry())
         ids = [entry["id"] for entry in value["harnesses"]]

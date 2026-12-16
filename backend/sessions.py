@@ -326,7 +326,6 @@ class SessionManager:
         self._turn_started = {}
         self._reattaching = set()
         self.exec_drivers = {}
-        self._probe_cache = {}
         self._activity_cache = {"at": 0.0, "value": {}, "available": False}
         self._hidden_rows, self.hidden_sessions = self._load_hidden()
         self._refreshing = set()
@@ -348,26 +347,22 @@ class SessionManager:
     # -- configuration -----------------------------------------------------
 
     def _load_registry(self):
-        raw = self.store.read_json("harnesses.json", None)
-        default = str(self.module_config.get("default_harness") or "opencode").strip()
-        if raw is None:
-            value = registry_module.normalize(
-                registry_module.default_registry(default or "opencode"),
-                default or "opencode",
-            )
-            self.store.write_json("harnesses.json", value)
-            return value
         try:
-            return registry_module.normalize(raw, default or "opencode")
-        except registry_module.RegistryError as error:
-            self.log(f"registry rejected: {error}")
-            value = registry_module.default_registry(default or "opencode")
+            with open(self.store.path("harnesses.json"), encoding="utf-8") as handle:
+                return registry_module.normalize(json.load(handle))
+        except FileNotFoundError:
+            default = str(self.module_config.get("default_harness") or "opencode").strip()
+            value = registry_module.normalize(registry_module.default_registry(default))
             self.store.write_json("harnesses.json", value)
             return value
 
     def registry_value(self):
         with self.lock:
-            return registry_module.public_registry(self.registry)
+            result = registry_module.public_registry(self.registry)
+            for entry in result["harnesses"]:
+                status, _ = registry_module.availability(entry, self.allow_adapter_install())
+                entry["installed"] = status["installed"]
+            return result
 
     def startup(self):
         """Describe the configured startup destination without loading sessions."""
@@ -398,10 +393,10 @@ class SessionManager:
     def set_registry(self, value):
         closing = []
         with self.lock:
-            normalized = registry_module.normalize(value, self.registry.get("default") or "opencode")
-            self.registry = normalized
-            self._probe_cache.clear()
+            normalized = registry_module.normalize(value)
             self.store.write_json("harnesses.json", normalized)
+            self.registry = normalized
+            saved = self.registry_value()
             for harness_id, connection in list(self.connections.items()):
                 if self.entry(harness_id) != connection.entry:
                     closing.append(self.connections.pop(harness_id))
@@ -414,7 +409,7 @@ class SessionManager:
                         self._broadcast(row["id"], {"type": "resync"})
         for connection in closing:
             connection.close()
-        return registry_module.public_registry(normalized)
+        return saved
 
     def entry(self, harness_id):
         for item in self.registry.get("harnesses", []):
@@ -484,12 +479,7 @@ class SessionManager:
         entry = self.entry(harness_id)
         if not entry:
             raise KeyError(harness_id)
-        cached = self._probe_cache.get(harness_id)
-        if cached and time.monotonic() - cached["at"] < 30:
-            result = dict(cached["value"])
-        else:
-            result = registry_module.probe(entry, self.allow_adapter_install())
-            self._probe_cache[harness_id] = {"at": time.monotonic(), "value": dict(result)}
+        result = registry_module.probe(entry, self.allow_adapter_install())
         result["running"] = harness_id in self.connections and self.connections[harness_id].alive()
         return result
 
@@ -500,10 +490,10 @@ class SessionManager:
                 **entry,
                 "sessions": len([s for s in self.sessions.values() if s.get("harness") == entry["id"]]),
             }
-            try:
-                record.update({key: value for key, value in self.probe(entry["id"]).items() if key not in record})
-            except KeyError:
-                pass
+            status, _ = registry_module.availability(entry, self.allow_adapter_install())
+            record.update({key: value for key, value in status.items() if key not in record})
+            connection = self.connections.get(entry["id"])
+            record["running"] = bool(connection and connection.alive())
             output.append(record)
         return {"default": self.registry.get("default"), "harnesses": output}
 

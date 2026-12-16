@@ -121,16 +121,11 @@ class OpenCodeServiceTests(unittest.TestCase):
                 "http://127.0.0.1:4444",
             )
 
-    def test_pair_returns_urlsafe_auth_token(self):
-        def fake_api(config, home, method, path, body=None, accept=None):
-            if path == "/api/pair":
-                return {"code": "code/one"}
-            return {"token": "tok"}
-
-        with mock.patch.object(opencode, "opencode_api", side_effect=fake_api):
+    def test_pair_leaves_single_use_code_for_the_app_browser(self):
+        with mock.patch.object(opencode, "opencode_api", return_value={"code": "code/one"}) as api:
             result = opencode.pair({}, "/home/test")
-        decoded = base64.urlsafe_b64decode(result["auth_token"] + "==").decode()
-        self.assertEqual(decoded, "opencode:tok")
+        api.assert_called_once_with({}, "/home/test", "POST", "/api/pair", {})
+        self.assertEqual(result, {"handoff": "/auth/connect/code%2Fone"})
 
 def ws_client_frame(payload, opcode=1):
     payload = payload.encode() if isinstance(payload, str) else payload

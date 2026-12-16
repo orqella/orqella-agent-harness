@@ -30,9 +30,9 @@ sandbox = false
 [[config.fields]]
 key = "default_harness"
 type = "text"
-label = "Default agent (legacy)"
+label = "First launch agent ID"
 default = "opencode"
-help = "Seeds the agent registry on first install. Manage the default for new conversations in Settings → Agents."
+help = "Used only before the registry exists. Change the default for new conversations in Agent Harness settings."
 
 [[config.fields]]
 key = "show_overview_button"

@@ -1,23 +1,9 @@
 (() => {
   const H = window.Harness;
   const $ = (id) => document.getElementById(id);
-  // Settings → Agents embeds this page as the agent registry. The module
-  // settings page embeds it for the startup destination only.
-  const surface = window.name === "agent-registry" ? "agents" : "module";
   let registry = { version: 1, default: "", harnesses: [] };
   let loaded = false;
   let probes = {};
-  let context = null;
-
-  function applySurface() {
-    const agents = surface === "agents";
-    $("startupCard").hidden = agents;
-    $("registrySection").hidden = !agents;
-    $("settingsTitle").textContent = agents ? "Agent registry" : "Agent Harness settings";
-    $("settingsIntro").textContent = agents
-      ? "Define the agents available in the workspace. Agents use their own login and configuration; credentials are never stored here. The default for new conversations is set in Settings → Agents."
-      : "Choose what opens when you visit Agent Harness. Agent defaults, workspace behavior, and the agent registry are managed in Settings → Agents.";
-  }
 
   const backend = (path, method = "GET", body) => H.backend(path, method, body);
   const say = (text, kind = "") => {
@@ -79,20 +65,27 @@
   };
   const envText = (env) => Object.entries(env || {}).map(([key, value]) => `${key}=${value}`).join("\n");
 
-  function reportRegistry(status = "") {
-    if (surface !== "agents") return;
-    try {
-      parent.postMessage({
-        type: "orqella:agent-registry",
-        harnesses: registry.harnesses
-          .filter((entry) => entry.enabled !== false)
-          .map((entry) => ({ id: entry.id, label: entry.label, command: entry.command })),
-        default: registry.default || "",
-        landing: registry.landing || H.LANDING_ORQELLA,
-        status,
-      }, "*");
-    } catch (_) { /* not embedded */ }
+  function renderDefault() {
+    const choices = registry.harnesses.filter(entry => entry.enabled !== false && entry.command);
+    const select = $("defaultAgent");
+    if (!choices.some(entry => entry.id === registry.default)) registry.default = choices[0]?.id || "";
+    select.replaceChildren(...choices.map(entry => new Option(entry.label, entry.id)));
+    select.disabled = !choices.length;
+    select.value = registry.default;
+    const selected = choices.find(entry => entry.id === registry.default);
+    $("defaultHint").textContent = !selected ? "Enable an agent with a command to choose a default."
+      : selected.installed === false ? "This agent is unavailable on this machine. Install it or choose another agent."
+      : "This does not change Build or existing conversations.";
+    for (const card of $("harnessList").querySelectorAll(".harness-card")) {
+      card.querySelector("[data-default]").hidden = registry.harnesses[card.dataset.index].id !== registry.default;
+    }
   }
+
+  $("defaultAgent").onchange = event => {
+    registry.default = event.target.value;
+    renderDefault();
+    say("Default agent changed. Save settings to apply.");
+  };
 
   function renderLanding() {
     const select = $("landing");
@@ -130,14 +123,9 @@
   }
 
   function render() {
-    if (surface !== "agents") {
-      $("harnessList").innerHTML = "";
-      renderLanding();
-      requestAnimationFrame(reportHeight);
-      return;
-    }
+    $("startupCard").hidden = $("registrySection").hidden = false;
     $("harnessList").innerHTML = registry.harnesses.map((entry, index) => {
-      const probe = probes[entry.id];
+      const probe = probes[entry.id] || (entry.installed === false ? entry : null);
       const probeChip = !probe
         ? `<span class="chip">unchecked</span>`
         : probe.installed
@@ -149,7 +137,7 @@
             <label class="config-check small"><input type="checkbox" data-field="enabled" ${entry.enabled !== false ? "checked" : ""}><span><b>${H.escapeHtml(entry.label)}</b></span></label>
             <span class="chip">${entry.kind === "acp" ? "ACP" : "One-shot command"}</span>
             <span class="chip mono">${H.escapeHtml(entry.id)}</span>
-            ${entry.id === registry.default ? `<span class="chip ok">default</span>` : ""}
+            <span class="chip ok" data-default hidden>default</span>
             ${entry.builtin ? `<span class="chip">built-in</span>` : ""}
             ${probeChip}
           </div>
@@ -194,21 +182,45 @@
       </article>`;
     }).join("");
     wireRows();
-    reportRegistry();
+    renderDefault();
+    renderLanding();
     requestAnimationFrame(reportHeight);
   }
 
   function wireRows() {
+    for (const card of $("harnessList").querySelectorAll(".harness-card")) {
+      card.onchange = event => {
+        const field = event.target.dataset.field;
+        if (!["enabled", "command", "label", "web_mount", "tui_command"].includes(field)) return;
+        const entry = registry.harnesses[card.dataset.index];
+        const value = event.target.value.trim();
+        if (field === "enabled") entry.enabled = event.target.checked;
+        if (field === "label") entry.label = value || entry.id;
+        if (field === "command") {
+          entry.command = value;
+          delete entry.installed;
+        }
+        if (field === "web_mount") entry.web = { ...entry.web, mount: value };
+        if (field === "tui_command") entry.tui = { ...entry.tui, command: value };
+        renderDefault();
+        renderLanding();
+        say("Save settings to apply changes.");
+      };
+    }
     $("harnessList").querySelectorAll("[data-probe]").forEach((button) => {
       button.onclick = async () => {
         button.disabled = true;
         try {
-          probes[button.dataset.probe] = await backend("/api/registry/probe", "POST", { id: button.dataset.probe });
+          const probe = await backend("/api/registry/probe", "POST", { id: button.dataset.probe });
+          if (!button.isConnected || $("save").disabled) return;
+          probes[button.dataset.probe] = probe;
           registry = collect();
+          registry.harnesses.find(entry => entry.id === button.dataset.probe).installed = probe.installed;
           render();
           say(`Probed ${button.dataset.probe}.`, "ok");
         } catch (error) {
-          say(error.message || "Probe failed.", "bad");
+          if (button.isConnected) say(error.message || "Probe failed.", "bad");
+        } finally {
           button.disabled = false;
         }
       };
@@ -218,7 +230,6 @@
         const index = Number(button.dataset.remove);
         const entry = registry.harnesses[index];
         if (!entry || entry.builtin) return;
-        if (!confirm(`Remove ${entry.label} from the registry?`)) return;
         try {
           registry = collect(index);
         } catch (error) {
@@ -226,24 +237,21 @@
           return;
         }
         render();
+        say(`${entry.label} removed. Save settings to apply or reload to undo.`);
       };
     });
   }
 
   function collect(removeIndex) {
-    if (surface !== "agents") {
-      return {
-        version: registry.version || 1,
-        default: registry.default || "",
-        landing: registry.landing || H.LANDING_ORQELLA,
-        harnesses: registry.harnesses,
-      };
-    }
     const harnesses = [];
     $("harnessList").querySelectorAll(".harness-card").forEach((card) => {
       const index = Number(card.dataset.index);
       const entry = registry.harnesses[index];
       if (!entry || index === removeIndex) return;
+      if (!card.querySelector("[data-edited]")) {
+        harnesses.push(entry);
+        return;
+      }
       const field = (name) => card.querySelector(`[data-field="${name}"]`);
       const value = (name) => field(name)?.value ?? "";
       const checked = (name) => !!field(name)?.checked;
@@ -264,7 +272,7 @@
         label: value("label").trim() || entry.id,
         command: value("command").trim(),
         args: argv("args", entry.args),
-        env: parseEnv(value("env")),
+        env: field("env").value === field("env").defaultValue ? entry.env : parseEnv(value("env")),
         login_hint: value("login_hint").trim(),
         delegate_fs: checked("delegate_fs"),
         delegate_terminal: checked("delegate_terminal"),
@@ -292,7 +300,7 @@
     });
     const result = {
       version: registry.version || 1,
-      default: registry.default || harnesses[0]?.id || "",
+      default: registry.default,
       landing: registry.landing || H.LANDING_ORQELLA,
       harnesses,
     };
@@ -305,6 +313,7 @@
   function setBusy(busy) {
     $("reload").disabled = busy;
     $("save").disabled = $("addCustom").disabled = busy || !loaded;
+    $("startupCard").inert = $("registrySection").inert = busy;
   }
 
   async function save() {
@@ -313,13 +322,9 @@
       registry = await backend("/api/registry", "PUT", collect());
       probes = {};
       render();
-      reportRegistry("saved");
       say("Settings saved.", "ok");
-      return true;
     } catch (error) {
       say(error.message || "Could not save the settings.", "bad");
-      try { parent.postMessage({ type: "orqella:agent-registry-error", message: error.message || "Could not save the settings." }, "*"); } catch (_) {}
-      return false;
     } finally {
       setBusy(false);
     }
@@ -329,9 +334,9 @@
     setBusy(true);
     try {
       registry = await backend("/api/registry");
+      probes = {};
       render();
       loaded = true;
-      reportRegistry();
       say("Settings loaded.", "ok");
     } catch (error) {
       say(error.message || "Could not load the settings.", "bad");
@@ -342,24 +347,7 @@
 
   $("save").onclick = () => save();
   $("reload").onclick = () => reload();
-  window.addEventListener("message", (event) => {
-    const message = event.data;
-    if (!message || message.type !== "orqella:set-agent-default") return;
-    if (surface !== "agents") return;
-    const id = String(message.id || "");
-    const entry = registry.harnesses.find((item) => item.id === id && item.enabled !== false);
-    if (!entry) {
-      try { parent.postMessage({ type: "orqella:agent-registry-error", message: "That agent is not enabled in the registry." }, "*"); } catch (_) {}
-      return;
-    }
-    const previous = registry.default;
-    registry.default = id;
-    save().then((ok) => {
-      if (ok) return;
-      registry.default = previous;
-      reportRegistry();
-    });
-  });
+  $("harnessList").oninput = event => { event.target.dataset.edited = ""; };
 
   function updateCustomKind() {
     const acp = $("customKind").value === "acp";
@@ -437,10 +425,5 @@
   window.addEventListener("resize", reportHeight);
   requestAnimationFrame(reportHeight);
 
-  window.orqella.ready(async (ctx) => {
-    context = ctx;
-    applySurface();
-    if (surface === "agents" && ctx.config?.allow_adapter_install) say("Adapter fallback is enabled.", "ok");
-    await reload();
-  });
+  window.orqella.ready(reload);
 })();

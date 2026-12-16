@@ -12,6 +12,8 @@ import os
 import shutil
 import subprocess
 
+from acp import sanitized_env
+
 KINDS = ("acp", "exec")
 LANDING_KINDS = ("web", "tui")
 LANDING_DEFAULT = "orqella"
@@ -153,7 +155,7 @@ def _normalize_landing(value, harnesses):
     return landing
 
 
-def normalize(value, default="opencode"):
+def normalize(value):
     """Validate and normalize a registry document.
 
     Unknown fields are dropped so a malformed or stale document cannot smuggle
@@ -183,8 +185,9 @@ def normalize(value, default="opencode"):
         seen.add(entry["id"])
         harnesses.append(entry)
     selected = str(value.get("default") or "").strip()
-    if selected not in seen:
-        selected = harnesses[0]["id"]
+    choices = [entry["id"] for entry in harnesses if entry["enabled"] and entry["command"]]
+    if selected not in choices:
+        selected = choices[0] if choices else ""
     return {
         "version": REGISTRY_VERSION,
         "default": selected,
@@ -208,6 +211,10 @@ def _normalize_entry(raw, builtin_kinds):
             "letters, digits, `.`, `_`, or `-`"
         )
     kind = str(raw.get("kind") or "acp").strip().lower()
+    if harness_id == "opencode" and kind == "native-service":
+        # Upgrade just this row; never discard the user's other agents.
+        raw = {**raw, "args": ["acp"], "transport": "opencode"}
+        kind = "acp"
     if kind not in KINDS:
         raise RegistryError(f"harness `{harness_id}` has an unknown kind `{kind}`")
     if harness_id in builtin_kinds:
@@ -345,19 +352,24 @@ def resolve_binary(command):
     return None
 
 
-def probe(entry, allow_fallback=False):
+def availability(entry, allow_fallback=False):
+    """Read-only discovery. Even a version flag can launch an agent."""
     command, args, source = resolve_command(entry, allow_fallback=allow_fallback)
-    result = {
+    return {
         "id": entry.get("id"),
         "installed": bool(command),
         "source": source,
         "command": command or entry.get("command"),
         "version": None,
-        "error": "",
-    }
-    if not command:
-        result["error"] = source
+        "error": "" if command else source,
+    }, args
+
+
+def probe(entry, allow_fallback=False):
+    result, args = availability(entry, allow_fallback)
+    if not result["installed"]:
         return result
+    command = result["command"]
     candidates = [
         [command, "--version"],
         [command, "version"],
@@ -371,7 +383,7 @@ def probe(entry, allow_fallback=False):
                 capture_output=True,
                 text=True,
                 timeout=8,
-                env=os.environ.copy(),
+                env=sanitized_env(os.environ.get("ORQELLA_HOST_HOME") or os.path.expanduser("~")),
             )
         except (OSError, subprocess.SubprocessError):
             continue

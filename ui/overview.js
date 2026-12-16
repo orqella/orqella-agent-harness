@@ -255,7 +255,7 @@
       const state = await backend("/api/harnesses");
       harnesses = state.harnesses || [];
       const remembered = await storage.get("overview_harness");
-      selected = remembered?.id || registry.default || ctx.config?.default_harness || registry.harnesses[0]?.id || "opencode";
+      selected = remembered?.id || registry.default || registry.harnesses[0]?.id || "opencode";
       if (!registry.harnesses.some((entry) => entry.id === selected && entry.enabled !== false)) {
         selected = registry.harnesses.find((entry) => entry.enabled !== false)?.id || "opencode";
       }

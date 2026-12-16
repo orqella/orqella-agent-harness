@@ -15,21 +15,23 @@
       <div>
         <p class="eyebrow">Agents</p>
         <h1 id="settingsTitle">Agent Harness settings</h1>
-        <p class="small muted" id="settingsIntro">Loading settings…</p>
+        <p class="small muted">Manage agents on this machine. Each agent uses its own login and configuration.</p>
       </div>
       <div class="row"><button class="button ghost small-button" id="reload" type="button">Reload</button><button class="button small-button" id="save" type="button" disabled>Save settings</button></div>
     </header>
     <p class="small muted" id="status" aria-live="polite"></p>
 
     <article class="card flat" id="startupCard" hidden>
-      <div class="row spread"><h2>Opening Agent Harness</h2><span class="small muted">Startup destination</span></div>
-      <p class="small muted" style="margin:8px 0 12px">A visit to Agent Harness from the sidebar opens this destination. The Orqella conversation workspace is not loaded unless you choose it or follow a conversation link.</p>
+      <label class="form-label" for="defaultAgent">Default agent for new conversations</label>
+      <select class="field" id="defaultAgent" aria-describedby="defaultHint"></select>
+      <p class="config-help" id="defaultHint"></p>
       <label class="form-label" for="landing">When I open Agent Harness</label>
       <select class="field" id="landing" aria-describedby="landingHint"></select>
       <p class="config-help" id="landingHint">TUI destinations render inside Agent Harness.</p>
     </article>
 
     <div id="registrySection" class="stack" hidden>
+      <h2>Agent registry</h2>
       <form id="customForm" class="card flat stack-sm" autocomplete="off">
         <h2>Add a custom harness</h2>
         <div class="form-grid harness-fields">

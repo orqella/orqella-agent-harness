@@ -3,7 +3,8 @@ html, body { height: auto; min-height: 0; overflow: visible; }
 .settings { padding: 18px 20px 28px; display: flex; flex-direction: column; gap: 14px; max-width: 1120px; }
 #harnessList { display: flex; flex-direction: column; gap: 14px; }
 #registrySection, #harnessList { width: 100%; }
-#registrySection[hidden], #customDelegation[hidden] { display: none !important; }
+#startupCard[hidden], #registrySection[hidden], #customDelegation[hidden] { display: none !important; }
+#defaultHint { margin: 8px 0 16px; }
 #customForm { gap: 12px; }
 #customForm h2, #status { margin: 0; }
 #customError { color: var(--red); }

@@ -54,7 +54,8 @@ configuration. Review the permission sheet before installing.
 | Custom ACP | Any ACP v1 agent or adapter over stdio. Supply the executable and arguments separately. |
 | One-shot command | Put `{prompt}` in an argument, or the prompt is appended. |
 
-**Settings → Agents** probes each agent and lets you edit, disable, or add one.
+Open **Agent Harness settings** to edit, disable or add agents. Availability
+checks look for executables. **Probe** runs a version check on the saved command.
 Enable **Allow adapter fallback (npx)** there to use the npx adapters; it needs
 Node and network access on first run.
 
@@ -89,10 +90,14 @@ Node and network access on first run.
 
 ## Settings and permissions
 
-- **Settings → Agents** has the agent registry, the default for new sessions,
-  adapter fallback, concurrency, transcript retention, and Orqella MCP tools.
-- **Settings → Modules → Agent Harness** has the startup destination, module
-  lifecycle, permissions, and sidecar details.
+- Every shell with custom module settings can host the agent registry, the
+  default for new conversations and the startup destination. Choose **Save
+  settings** to apply all three. Setup seeds the first launch only. A missing
+  executable stays selected so you can reinstall it or choose another.
+- The official shell shows the same editor in **Settings → Modules → Agent
+  Harness** and **Settings → Agents**. Build and background jobs use the
+  serving hub's separate agent configuration. Adapter fallback, concurrency,
+  transcript retention and Orqella MCP tools are regular module settings.
 
 The module requests `backend`, `storage`, `app.open`, and `fs.pick`. `backend`
 runs the sidecar and manages agent processes; it requires the

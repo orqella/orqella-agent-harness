@@ -1204,19 +1204,17 @@
       status = await H.backend("/api/native/start", "POST", { harness: entry.id });
     }
     if (!status.running && status.error) throw new Error(status.error);
-    let token = "";
+    let handoff;
     if (web.handoff) {
       const pair = await H.backend("/api/native/pair", "POST", { harness: entry.id });
-      token = pair?.auth_token || "";
-    }
-    let target = sessionId && web.path ? web.path.replace("{session}", encodeURIComponent(sessionId)) : "/";
-    if (token) {
-      target += `${target.includes("?") ? "&" : "?"}auth_token=${encodeURIComponent(token)}`;
+      handoff = pair?.handoff;
+      if (!handoff) throw new Error("Could not create a sign-in link. Try again.");
     }
     await window.orqella.call("app.open", {
       mount: web.mount,
       node: node(),
-      path: target,
+      handoff,
+      path: sessionId && web.path ? web.path.replace("{session}", encodeURIComponent(sessionId)) : "/",
     });
   }
 
@@ -1604,7 +1602,7 @@
         cwd = home.path || "";
       } catch {}
     }
-    const requested = preselect || registry.default || context?.config?.default_harness;
+    const requested = preselect || registry.default;
     if (choices.some((entry) => entry.id === requested)) $("newHarness").value = requested;
     $("newCwd").value = cwd;
     updateNewHarnessHint();

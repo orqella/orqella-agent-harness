@@ -57,4 +57,4 @@ def pair(entry, host_home):
     value = web(entry)
     if value and value.get("handoff") == "opencode":
         return opencode.pair(_opencode_config(value), host_home)
-    return {"auth_token": ""}
+    return {"handoff": ""}

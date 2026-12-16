@@ -29,16 +29,17 @@ destinations render in an embedded PTY owned by this module. Null handling in
   normalized events; `requests.js` handles live questions and approvals.
 - `ui/overview.html` + `overview.js` — harness switcher, prompt launcher, recent
   sessions.
-- `ui/settings.html` + `settings.js` — agent registry editor, embedded in Settings → Agents.
+- `ui/settings.html` + `settings.js` — standard custom settings editor.
 - `ui/vendor/markdown.js` — bundled CommonMark/GFM renderer (marked + DOMPurify)
   used by `common.js` for chat and tool output.
 
 ## Contracts
 
-- The custom settings page serves two surfaces. When `window.name` is
-  `agent-registry` (Settings → Agents), show only the agent registry. Otherwise
-  (module settings), show only the startup destination and send the loaded
-  harness list back unchanged when saving.
+- Every settings host gets the same registry, conversation default and startup
+  destination. Use `backend.request` and explicit Save; do not require shell
+  messages or a particular frame name. Preserve unedited registry entries.
+  `default_harness` is a first-launch seed only. The saved registry owns the
+  default even when the chosen executable is temporarily unavailable.
 - The registry owns the startup destination (`landing`) and each harness's
   optional `web` and `tui` destinations. Keep options derived from the enabled
   registry rather than hard-coding agent names. Older registries without these
@@ -66,8 +67,9 @@ destinations render in an embedded PTY owned by this module. Null handling in
   managed-service session info, and emit a `model` event on change so the
   workspace header stays current.
 - Harnesses use their own login and configuration. The module never stores API
-  keys or service passwords. OpenCode's pairing token is a URL handoff and is
-  treated as sensitive.
+  keys or service passwords. Pass OpenCode's one-use pairing path only as
+  `app.open`'s sensitive `handoff`. Let the isolated app redeem it. Never
+  redeem it in the sidecar or put a session token in the destination.
 - ACP filesystem and terminal delegation is opt-in per harness in settings.
   Paths are confined to the session root set, terminal environments are
   sanitized, output is capped, and every command and write is appended to

@@ -807,8 +807,11 @@ class SessionManagerTests(unittest.TestCase):
         with open(os.path.join(data, "harnesses.json"), "w", encoding="utf-8") as handle:
             handle.write(json.dumps({
                 "version": 1,
-                "default": "opencode",
-                "harnesses": [{"id": "opencode", "kind": "native-service", "command": "opencode"}],
+                "default": "offline",
+                "harnesses": [
+                    {"id": "opencode", "kind": "native-service", "command": "opencode"},
+                    {"id": "offline", "kind": "exec", "command": "offline-test-agent"},
+                ],
             }))
         migrated = SessionManager(data, {})
         try:
@@ -816,6 +819,7 @@ class SessionManagerTests(unittest.TestCase):
             self.assertIsNotNone(entry)
             self.assertEqual(entry["kind"], "acp")
             self.assertEqual(entry["args"], ["acp"])
+            self.assertEqual(migrated.registry_value()["default"], "offline")
         finally:
             migrated.close()
 

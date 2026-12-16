@@ -19,7 +19,7 @@ class NativeTests(unittest.TestCase):
         self.assertTrue(status["available"])
         self.assertTrue(status["running"])
         self.assertEqual(status["mount"], "webby")
-        self.assertEqual(native.pair(entry, "/home/test")["auth_token"], "")
+        self.assertEqual(native.pair(entry, "/home/test")["handoff"], "")
 
     def test_no_web_workspace(self):
         status = native.status({"id": "plain"}, "/home/test")
@@ -48,12 +48,12 @@ class NativeTests(unittest.TestCase):
         with (
             mock.patch.object(native.opencode, "service_status", return_value={"ok": True, "running": True, "url": "http://127.0.0.1:49374", "error": ""}),
             mock.patch.object(native.opencode, "ensure_service") as ensure,
-            mock.patch.object(native.opencode, "pair", return_value={"auth_token": "token"}),
+            mock.patch.object(native.opencode, "pair", return_value={"handoff": "/auth/connect/code"}),
         ):
             self.assertTrue(native.status(entry, "/home/test")["running"])
             native.start(entry, "/home/test")
             ensure.assert_called_once()
-            self.assertEqual(native.pair(entry, "/home/test")["auth_token"], "token")
+            self.assertEqual(native.pair(entry, "/home/test")["handoff"], "/auth/connect/code")
 
 
 if __name__ == "__main__":

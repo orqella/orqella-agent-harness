@@ -302,15 +302,6 @@ def pair(config, host_home):
     code = str(result.get("code") or "")
     if not code:
         raise RuntimeError("OpenCode did not return a pairing code")
-    auth = opencode_api(
-        config,
-        host_home,
-        "GET",
-        "/auth/connect/" + quote(code, safe=""),
-        accept="application/json",
-    )
-    token = str(auth.get("token") or "")
-    if not token:
-        raise RuntimeError("OpenCode did not return an authentication token")
-    encoded = base64.urlsafe_b64encode(f"opencode:{token}".encode()).decode().rstrip("=")
-    return {"code": code, "auth_token": encoded}
+    # The app's isolated browser must redeem this once, so the session
+    # cookie stays there and the destination never contains a credential.
+    return {"handoff": "/auth/connect/" + quote(code, safe="")}
