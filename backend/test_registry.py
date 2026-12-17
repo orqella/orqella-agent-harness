@@ -20,7 +20,7 @@ class RegistryTests(unittest.TestCase):
                 self.assertEqual(saved["default"], "codex")
                 saved["harnesses"].append({"id": "mine", "command": "absent-optional-harness"})
                 saved["default"] = "mine"
-                first.set_registry(saved)
+                committed = first.set_registry(saved)
             finally:
                 first.close()
             again = SessionManager(root, {"default_harness": "gemini"})
@@ -31,10 +31,13 @@ class RegistryTests(unittest.TestCase):
                     run.assert_not_called()
                 self.assertEqual(inventory["default"], "mine")
                 self.assertFalse(next(row for row in inventory["harnesses"] if row["id"] == "mine")["installed"])
+                with self.assertRaises(registry.RegistryConflict):
+                    again.set_registry(committed)
+                current = again.registry_value()
                 with mock.patch.object(again.store, "write_json", side_effect=OSError("disk full")):
                     with self.assertRaises(OSError):
-                        again.set_registry(dict(saved, default="gemini"))
-                self.assertEqual(again.registry_value()["default"], "mine")
+                        again.set_registry(dict(current, default="gemini", save_id="a" * 32))
+                self.assertEqual(again.registry_value(), current)
             finally:
                 again.close()
 

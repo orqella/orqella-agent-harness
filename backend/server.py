@@ -20,6 +20,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import native
 from acp import AcpError, AcpProtocolError, AcpUnavailable
+from registry import RegistryConflict
 from sessions import SessionManager
 
 TOKEN = os.environ.get("ORQELLA_MODULE_TOKEN", "")
@@ -218,7 +219,11 @@ class Handler(BaseHTTPRequestHandler):
         try:
             body = self.read_json()
             if path == "/api/registry":
-                return self.send_json(200, manager.set_registry(body))
+                try:
+                    saved = manager.set_registry(body)
+                except RegistryConflict as error:
+                    return self.send_json(409, {"error": str(error)})
+                return self.send_json(200, saved)
             if path == "/api/registry/probe":
                 harness_id = str(body.get("id") or "")
                 return self.send_json(200, manager.probe(harness_id))

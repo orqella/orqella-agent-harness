@@ -1,6 +1,5 @@
 // Use a checksum-verified Shell Kit distribution and a disposable hub.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { once } from "node:events";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -95,12 +94,9 @@ test("one settings editor across Atlas, Agents and module details", {
   skip: !(kit && official) && "requires ORQELLA_SHELL_KIT and ORQELLA_OFFICIAL_PACKAGE",
   timeout: 90000,
 }, async t => {
-  const { machine, daemon } = await import(join(kit, "conformance/fleet.mjs"));
+  const { machine, atlasArchive } = await import(join(kit, "conformance/fleet.mjs"));
   const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || "playwright");
   const hub = await machine(t);
-  const build = join(hub.home, "atlas");
-  execFileSync("sh", ["build.sh", kit, build], { cwd: join(kit, "examples/atlas"),
-    env: { PATH: process.env.PATH, ORQELLA_HOME: hub.home, ORQELLA: daemon } });
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
   t.after(() => browser.close());
   const page = await browser.newPage();
@@ -125,7 +121,7 @@ test("one settings editor across Atlas, Agents and module details", {
       env: { TEST: "  blank  " }, tui: { command: "fixture-tui" } },
   ] }));
   for (const [archive, id] of [[official, "io.orqella.shell"],
-    [join(build, "dist/orqella-shell-0.1.0.tar.gz"), "io.orqella.examples.atlas"]]) {
+    [process.env.ORQELLA_ATLAS_PACKAGE || atlasArchive(hub), "io.orqella.examples.atlas"]]) {
     await page.locator('#install input[type="file"]').setInputFiles(archive);
     await page.getByText("Approve and install").waitFor();
     const report = page.getByLabel(/I reviewed this unsigned report/);
@@ -149,24 +145,55 @@ test("one settings editor across Atlas, Agents and module details", {
   assert.equal(await frame.locator("#defaultAgent").inputValue(), "fixture");
   assert.match(await frame.locator("#defaultHint").textContent(), /unavailable/);
   assert.equal(await frame.locator("#defaultAgent option[value=opencode]").count(), 0);
+  // Open the same revision in the other product before either editor saves.
+  const other = await browser.newPage();
+  other.setDefaultTimeout(12000);
+  other.on("pageerror", error => errors.push(error.message));
+  await hub.unlock(other, recovery);
+  await other.locator("#products article", { hasText: "io.orqella.shell" }).getByText("Use once").click();
+  await other.click("[data-view=settings]");
+  await other.click("[data-settings-tab=agents]");
+  const editor = other.frameLocator("[data-settings-frame=agent-harness]");
+  await editor.getByText("Settings loaded.").waitFor();
+  await editor.locator("#defaultAgent").selectOption("gemini");
+  const agent = async () => (await (await page.request.get(hub.origin + "/api/v1/info")).json()).config.agent;
+  const buildAgent = await agent();
+
+  const calls = [];
+  let loseRead = false;
+  await page.route("**/agent-harness/rpc", async route => {
+    const { method, params } = route.request().postDataJSON();
+    if (method !== "backend.request" || params.path !== "/api/registry") return route.continue();
+    calls.push(params.method);
+    if (params.method === "PUT") {
+      const response = await route.fetch();
+      assert.equal((await response.json()).ok, true);
+      return route.abort();
+    }
+    return loseRead ? route.abort() : route.continue();
+  });
   await frame.locator("#defaultAgent").selectOption("codex");
   await frame.locator("#landing").selectOption("fixture:tui");
   assert.equal((await saved()).default, "fixture");
   await frame.locator("#save").click();
   await frame.getByText("Settings saved.").waitFor();
+  assert.deepEqual(calls, ["PUT", "GET"]);
   const prior = await saved();
   assert.equal(prior.default, "codex");
   assert.equal(prior.landing, "fixture:tui");
   const fixture = prior.harnesses.find(item => item.id === "fixture");
   assert.deepEqual(fixture.args, ["", "a b"]);
   assert.equal(fixture.env.TEST, "  blank  ");
-  const agent = async () => (await (await page.request.get(hub.origin + "/api/v1/info")).json()).config.agent;
-  const buildAgent = await agent();
-  await page.goto(hub.origin + recovery);
-  await use("io.orqella.shell");
-  await page.click("[data-view=settings]");
-  await page.click("[data-settings-tab=agents]");
-  const editor = page.frameLocator("[data-settings-frame=agent-harness]");
+  await editor.locator("#save").press("Enter");
+  await editor.getByText(/Agent settings changed/).waitFor();
+  assert.deepEqual(await saved(), prior);
+  assert.equal(await editor.locator("#save").isDisabled(), true);
+  await editor.locator("#reload").press("Enter");
+  await editor.getByText("Keep editing").press("Enter");
+  assert.equal(await editor.locator("#defaultAgent").inputValue(), "gemini");
+  assert.equal(await editor.locator("#save").isDisabled(), true);
+  await editor.locator("#reload").press("Enter");
+  await editor.getByText("Discard and reload").press("Enter");
   await editor.getByText("Settings loaded.").waitFor();
   assert.equal(await editor.locator("#defaultAgent").inputValue(), "codex");
   assert.equal(await editor.locator("#landing").inputValue(), "fixture:tui");
@@ -178,11 +205,34 @@ test("one settings editor across Atlas, Agents and module details", {
   // Exercise keyboard activation while its parent adjusts the scroll area.
   await editor.locator("#save").press("Enter");
   await editor.getByText("Settings saved.").waitFor();
-  await page.click("[data-open-module-details]");
+  await other.click("[data-open-module-details]");
   await editor.getByText("Settings loaded.").waitFor();
   assert.equal(await editor.locator("#defaultAgent").inputValue(), "fixture");
   assert.equal(await editor.locator("#landing").inputValue(), "orqella");
   assert.deepEqual((await saved()).harnesses, prior.harnesses);
+  // If both the receipt and the follow-up read are lost, leave edits
+  // copyable and require an explicit reload. A failed reload keeps the draft.
+  await frame.locator("#reload").press("Enter");
+  await frame.getByText("Settings loaded.").waitFor();
+  await frame.locator("#defaultAgent").selectOption("codex");
+  loseRead = true;
+  await frame.locator("#save").press("Enter");
+  await frame.getByText(/Save not confirmed/).waitFor();
+  assert.equal(await frame.locator("#save").isDisabled(), true);
+  assert.equal((await saved()).default, "codex");
+  await frame.locator("#defaultAgent").selectOption("gemini");
+  await frame.locator("#reload").press("Enter");
+  await frame.getByText("Discard and reload").press("Enter");
+  await frame.locator("#status.bad").waitFor();
+  assert.equal(await frame.locator("#defaultAgent").inputValue(), "gemini");
+  assert.equal(await frame.locator("#save").isDisabled(), true);
+  loseRead = false;
+  await frame.locator("#reload").press("Enter");
+  await frame.getByText("Discard and reload").press("Enter");
+  await frame.getByText("Settings loaded.").waitFor();
+  assert.equal(await frame.locator("#defaultAgent").inputValue(), "codex");
+  assert.equal(await frame.locator("#landing").inputValue(), "orqella");
+  assert.deepEqual(calls, ["PUT", "GET", "GET", "PUT", "GET", "GET", "GET"]);
   assert.deepEqual(await agent(), buildAgent);
   assert.deepEqual(errors, []);
 });

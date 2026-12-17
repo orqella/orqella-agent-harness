@@ -39,6 +39,7 @@ class AcpFeaturesTest(unittest.TestCase):
         self.addCleanup(self.manager.close)
         self.manager.host_home_dir = self.root
         self.manager.set_registry({
+            "revision": self.manager.registry_revision,
             "version": 1, "default": "a",
             "harnesses": [{"id": name, "label": name, "kind": "acp", "command": "unused",
                            "delegate_fs": name != "off", "delegate_terminal": name != "off"}

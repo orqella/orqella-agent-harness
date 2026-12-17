@@ -94,6 +94,12 @@ Node and network access on first run.
   default for new conversations and the startup destination. Choose **Save
   settings** to apply all three. Setup seeds the first launch only. A missing
   executable stays selected so you can reinstall it or choose another.
+- If another editor saves first or the agent service restarts, your draft
+  stays visible and Save is disabled. Copy the changes you want to keep,
+  then choose **Reload → Discard and reload** and reapply them to the
+  latest settings. **Keep editing** cancels the reload. If the save reply
+  is lost, the editor checks the last save once without sending it again.
+  A failed reload keeps your edits on screen.
 - The official shell shows the same editor in **Settings → Modules → Agent
   Harness** and **Settings → Agents**. Build and background jobs use the
   serving hub's separate agent configuration. Adapter fallback, concurrency,

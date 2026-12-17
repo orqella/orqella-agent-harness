@@ -25,6 +25,10 @@ class RegistryError(ValueError):
     """The registry could not be validated."""
 
 
+class RegistryConflict(RegistryError):
+    """An editor no longer owns the revision it reviewed."""
+
+
 BUILT_INS = [
     {
         "id": "opencode",

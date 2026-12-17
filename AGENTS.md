@@ -40,6 +40,13 @@ destinations render in an embedded PTY owned by this module. Null handling in
   messages or a particular frame name. Preserve unedited registry entries.
   `default_harness` is a first-launch seed only. The saved registry owns the
   default even when the chosen executable is temporarily unavailable.
+- `GET /api/registry` supplies a whole-registry `revision`. Require it on
+  every write, including POST. The sidecar rotates revisions after a commit
+  and on restart. Discovery does not change them. Send a fresh `save_id`
+  (32 lowercase hex digits) on each Save; after a lost reply, read once and
+  compare `last_save` without replay. These fields belong to the running
+  sidecar, not `harnesses.json`. Keep conflicted edits visible and require
+  explicit discard before reloading.
 - The registry owns the startup destination (`landing`) and each harness's
   optional `web` and `tui` destinations. Keep options derived from the enabled
   registry rather than hard-coding agent names. Older registries without these

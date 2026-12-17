@@ -186,6 +186,7 @@ class HttpTests(unittest.TestCase):
         server.manager.host_home_dir = self.root
         server.manager.set_registry(
             {
+                "revision": server.manager.registry_revision,
                 "version": 1,
                 "default": "mock",
                 "harnesses": [
@@ -261,7 +262,7 @@ class HttpTests(unittest.TestCase):
         status, saved = self.request(
             "PUT",
             "/api/registry",
-            {"version": 1, "default": "mock", "landing": "mock:tui", "harnesses": harnesses},
+            {**body, "landing": "mock:tui", "harnesses": harnesses},
         )
         self.assertEqual(status, 200, saved)
         self.assertEqual(saved["landing"], "mock:tui")
@@ -269,6 +270,34 @@ class HttpTests(unittest.TestCase):
         status, again = self.request("GET", "/api/registry")
         self.assertEqual(status, 200)
         self.assertEqual(again["landing"], "mock:tui")
+
+    def test_registry_receipt_and_stale_editor(self):
+        path = "/api/registry"
+        _, first = self.request("GET", path)
+        _, other = self.request("GET", path)
+        self.assertEqual(first["revision"], other["revision"])
+        self.assertIsNone(first["last_save"])
+        first["harnesses"][0]["label"] = "Updated"
+        first.update(landing="mock:tui", save_id="a" * 32)
+        self.assertEqual(self.request("PUT", path, dict(first, save_id=False))[0], 400)
+        self.assertEqual(self.request("PUT", path, first)[0], 200)
+        _, saved = self.request("GET", path)
+        self.assertNotEqual(saved["revision"], other["revision"])
+        self.assertEqual(saved["last_save"], first["save_id"])
+        self.assertEqual(saved["landing"], "mock:tui")
+        self.assertEqual(saved["harnesses"][0]["label"], "Updated")
+        other["default"] = "codex"
+        for method in ("PUT", "POST"):
+            self.assertEqual(self.request(method, path, other)[0], 409)
+            self.assertEqual(self.request(method, path, first)[0], 409)
+        del other["revision"]
+        self.assertEqual(self.request("PUT", path, other)[0], 409)
+        self.assertEqual(self.request("GET", path), (200, saved))
+        # Changing away and back must not make a stale editor current again.
+        _, newer = self.request("PUT", path, dict(saved, landing="orqella"))
+        self.assertIsNone(newer["last_save"])
+        self.assertEqual(self.request("PUT", path, dict(newer, landing="mock:tui"))[0], 200)
+        self.assertEqual(self.request("PUT", path, saved)[0], 409)
 
     def test_startup_and_embedded_terminal(self):
         status, startup = self.request("GET", "/api/startup")

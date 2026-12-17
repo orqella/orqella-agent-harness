@@ -42,6 +42,7 @@ class SessionManagerTests(unittest.TestCase):
         self.manager.host_home_dir = self.root
         self.manager.set_registry(
             {
+                "revision": self.manager.registry_revision,
                 "version": 1,
                 "default": "mock",
                 "harnesses": [

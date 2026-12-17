@@ -20,6 +20,14 @@
       <div class="row"><button class="button ghost small-button" id="reload" type="button">Reload</button><button class="button small-button" id="save" type="button" disabled>Save settings</button></div>
     </header>
     <p class="small muted" id="status" aria-live="polite"></p>
+    <p id="saveWarning" role="alert" hidden></p>
+    <section id="discard" class="card" aria-labelledby="discardTitle" hidden>
+      <h2 id="discardTitle">Discard this draft and reload the saved settings?</h2>
+      <div class="row wrap">
+        <button class="button ghost" id="keepDraft" type="button">Keep editing</button>
+        <button class="button" id="discardDraft" type="button">Discard and reload</button>
+      </div>
+    </section>
 
     <article class="card flat" id="startupCard" hidden>
       <label class="form-label" for="defaultAgent">Default agent for new conversations</label>

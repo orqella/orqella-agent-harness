@@ -311,6 +311,10 @@ class SessionManager:
         self.lock = threading.RLock()
         self.log_path = self.store.path("sidecar.log")
         self.registry = self._load_registry()
+        # An editor left open across a sidecar restart must review the file
+        # again. Discovery results are transient and do not change this token.
+        self.registry_revision = uuid.uuid4().hex
+        self.last_registry_save = None
         self.embedded = embedded_module.EmbeddedTerminals(self)
         self.sessions = {}
         self.events = {}
@@ -358,7 +362,9 @@ class SessionManager:
 
     def registry_value(self):
         with self.lock:
-            result = registry_module.public_registry(self.registry)
+            result = copy.deepcopy(registry_module.public_registry(self.registry))
+            result["revision"] = self.registry_revision
+            result["last_save"] = self.last_registry_save
             for entry in result["harnesses"]:
                 status, _ = registry_module.availability(entry, self.allow_adapter_install())
                 entry["installed"] = status["installed"]
@@ -393,9 +399,18 @@ class SessionManager:
     def set_registry(self, value):
         closing = []
         with self.lock:
+            if value.get("revision") != self.registry_revision:
+                raise registry_module.RegistryConflict("Agent settings changed. Reload before saving again.")
+            save_id = value.get("save_id")
+            if save_id is not None and (
+                not isinstance(save_id, str) or not re.fullmatch("[0-9a-f]{32}", save_id)
+            ):
+                raise registry_module.RegistryError("Invalid settings save ID.")
             normalized = registry_module.normalize(value)
             self.store.write_json("harnesses.json", normalized)
             self.registry = normalized
+            self.registry_revision = uuid.uuid4().hex
+            self.last_registry_save = save_id
             saved = self.registry_value()
             for harness_id, connection in list(self.connections.items()):
                 if self.entry(harness_id) != connection.entry:

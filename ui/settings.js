@@ -3,6 +3,7 @@
   const $ = (id) => document.getElementById(id);
   let registry = { version: 1, default: "", harnesses: [] };
   let loaded = false;
+  let dirty = false;
   let probes = {};
 
   const backend = (path, method = "GET", body) => H.backend(path, method, body);
@@ -232,6 +233,7 @@
         if (!entry || entry.builtin) return;
         try {
           registry = collect(index);
+          dirty = true;
         } catch (error) {
           say(error.message, "bad");
           return;
@@ -300,6 +302,7 @@
     });
     const result = {
       version: registry.version || 1,
+      revision: registry.revision,
       default: registry.default,
       landing: registry.landing || H.LANDING_ORQELLA,
       harnesses,
@@ -312,17 +315,59 @@
 
   function setBusy(busy) {
     $("reload").disabled = busy;
-    $("save").disabled = $("addCustom").disabled = busy || !loaded;
+    $("save").disabled = $("addCustom").disabled = busy || !loaded || !$("saveWarning").hidden;
     $("startupCard").inert = $("registrySection").inert = busy;
+  }
+
+  function blockSave(message) {
+    $("saveWarning").hidden = false;
+    $("saveWarning").textContent = message;
+    say("");
+  }
+
+  function acceptSettings(next, message) {
+    if (!next?.revision || !Array.isArray(next.harnesses)) {
+      blockSave("This agent service cannot verify settings changes. Update Agent Harness and reload.");
+      return;
+    }
+    registry = next;
+    probes = {};
+    loaded = true;
+    dirty = false;
+    $("saveWarning").hidden = true;
+    render();
+    say(message, "ok");
   }
 
   async function save() {
     setBusy(true);
     try {
-      registry = await backend("/api/registry", "PUT", collect());
-      probes = {};
-      render();
-      say("Settings saved.", "ok");
+      const draft = collect();
+      draft.save_id = Array.from(crypto.getRandomValues(new Uint8Array(16)),
+        byte => byte.toString(16).padStart(2, "0")).join("");
+      let saved;
+      try {
+        saved = await backend("/api/registry", "PUT", draft);
+      } catch (error) {
+        // The write may already be durable. Read once, never replay or
+        // advance the editor's baseline to a different writer's revision.
+        say("Checking whether the settings were saved…");
+        try {
+          saved = await backend("/api/registry");
+        } catch {
+          blockSave("Save not confirmed. Copy your edits, then reload to check the saved settings.");
+          return;
+        }
+        if (saved?.revision === draft.revision) {
+          say(`Save not confirmed. ${error.message || "Check your settings."}`, "bad");
+          return;
+        }
+      }
+      if (saved?.last_save !== draft.save_id || saved.revision === draft.revision) {
+        blockSave("Agent settings changed or the service restarted. Copy your edits, then reload before saving again.");
+        return;
+      }
+      acceptSettings(saved, "Settings saved.");
     } catch (error) {
       say(error.message || "Could not save the settings.", "bad");
     } finally {
@@ -333,11 +378,7 @@
   async function reload() {
     setBusy(true);
     try {
-      registry = await backend("/api/registry");
-      probes = {};
-      render();
-      loaded = true;
-      say("Settings loaded.", "ok");
+      acceptSettings(await backend("/api/registry"), "Settings loaded.");
     } catch (error) {
       say(error.message || "Could not load the settings.", "bad");
     } finally {
@@ -345,9 +386,29 @@
     }
   }
 
-  $("save").onclick = () => save();
-  $("reload").onclick = () => reload();
-  $("harnessList").oninput = event => { event.target.dataset.edited = ""; };
+  $("save").onclick = save;
+  // A sandboxed settings frame cannot rely on a browser confirm() prompt.
+  $("reload").onclick = () => {
+    if (!dirty) return reload();
+    setBusy(true);
+    $("discard").hidden = false;
+    $("keepDraft").focus();
+  };
+  $("keepDraft").onclick = () => {
+    $("discard").hidden = true;
+    setBusy(false);
+    $("reload").focus();
+  };
+  $("discardDraft").onclick = async () => {
+    $("discard").hidden = true;
+    await reload();
+    $("reload").focus();
+  };
+  $("startupCard").oninput = () => { dirty = true; };
+  $("harnessList").oninput = event => {
+    dirty = true;
+    event.target.dataset.edited = "";
+  };
 
   function updateCustomKind() {
     const acp = $("customKind").value === "acp";
@@ -399,6 +460,7 @@
       enabled: true,
       tui: null,
     });
+    dirty = true;
     $("customForm").reset();
     updateCustomKind();
     render();
