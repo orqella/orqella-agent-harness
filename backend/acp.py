@@ -507,7 +507,7 @@ class AcpConnection:
             {
                 "protocolVersion": PROTOCOL_VERSION,
                 "clientCapabilities": self.client_capabilities(),
-                "clientInfo": {"name": "Orqella Agent Harness", "version": "0.4.0"},
+                "clientInfo": {"name": "Orqella Agent Harness", "version": "0.4.1"},
             },
             timeout=90,
         )
