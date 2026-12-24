@@ -1,5 +1,15 @@
 (() => {
-  const H = window.Harness;
+  let accessEnded = false;
+  let interruption = 0;
+  const hasGrant = (ctx, name) => !Array.isArray(ctx?.module?.granted_permissions) ||
+    ctx.module.granted_permissions.includes(name);
+  const H = {
+    ...window.Harness,
+    async backend(...args) {
+      if (accessEnded || context?.paused) throw Error("Access paused or ended.");
+      return window.Harness.backend(...args);
+    },
+  };
   const $ = (id) => document.getElementById(id);
   const node = () => context?.node?.id || "local";
   const params = new URLSearchParams(location.search);
@@ -109,7 +119,8 @@
   function renderProgress() {
     const row = $("turnProgress");
     const working = statusValue === "working";
-    const stalled = disconnected ? "Reconnecting…"
+    const stalled = context?.paused ? "Access paused · draft kept in this view"
+      : disconnected ? "Reconnecting · checking conversation…"
       : current?.phase === "reconnecting" ? "Reconnecting to agent…"
       : $("stop").disabled && (working || statusValue === "waiting") ? "Stopping…"
       : current?.phase === "retrying" ? "Retrying…" : "";
@@ -117,6 +128,8 @@
     if ($("turnLabel").textContent !== label) $("turnLabel").textContent = label;
     if (!working || stalled) $("turnDetail").textContent = "";
     $("activity").textContent = working ? "" : stalled || (statusValue === "waiting" ? "Needs your input" : "");
+    $("send").disabled = !current || !!current.features?.read_only || disconnected || !!context?.paused;
+    $("steer").disabled = $("send").disabled;
     if (row.hidden !== !working) {
       row.hidden = !working;
       scrollTranscript();
@@ -226,6 +239,7 @@
   }
 
   async function pollActivity() {
+    if (accessEnded || context?.paused) return;
     if (!registry.harnesses.some(entry => entry.transport === "opencode" && entry.enabled !== false)) return;
     const token = selection, seq = lastSeq;
     try {
@@ -279,7 +293,7 @@
   }
 
   function startActivityPoll() {
-    if (activityTimer) return;
+    if (activityTimer || accessEnded) return;
     setInterval(() => {
       if (observedStart !== null && !document.hidden) renderElapsed();
     }, 1000);
@@ -629,7 +643,7 @@
     closeRail();
     closeCommandMenu();
     closeSocket();
-    disconnected = false;
+    disconnected = true;
     if (!same) {
       requests.reset();
       collapseOptions();
@@ -652,7 +666,9 @@
     $("composer").hidden = $("deck").hidden = false;
     $("turnDetail").textContent = "";
     $("stop").disabled = false;
-    $("agentName").textContent = harness(session.harness).label;
+    $("agentName").textContent = `${harness(session.harness).label} · ${context.node?.name || node()} · ${session.cwd || "Folder unknown"} · Orqella workspace`;
+    $("agentName").title = $("agentName").textContent;
+    $("iconHelp").hidden = session.harness !== "opencode" || context.client !== "mobile";
     $("sessionInfo").innerHTML = renderSessionInfo(session);
     setTitle(session.title || harness(session.harness).label);
     setStatus(displayStatus(session));
@@ -755,7 +771,7 @@
   // -- websocket ---------------------------------------------------------
 
   function connect() {
-    if (!current) return;
+    if (!current || accessEnded || context?.paused) return;
     closeSocket();
     const url = new URL(H.wsUrl(context, current.id, lastSeq));
     if (generation) url.searchParams.set("generation", generation);
@@ -768,6 +784,12 @@
       if (event.type === "reset" || event.type === "resync")
         return void selectSession(current, { refresh:false, resync:true });
       if (event.type === "ready") {
+        if (event.session?.id !== current.id) {
+          disconnected = true;
+          closeSocket();
+          renderProgress();
+          return toast("Conversation changed. Reopen the intended session.");
+        }
         if (event.session) {
           disconnected = false;
           Object.assign(current, event.session);
@@ -1196,17 +1218,26 @@
   // -- Startup destination ----------------------------------------------
 
   async function openWebEntry(entry, sessionId = "") {
+    const epoch = interruption;
+    const check = () => {
+      if (epoch !== interruption || context.paused || accessEnded || !hasGrant(context,"app.open"))
+        throw Error("Opening stopped. Check access and request a fresh login.");
+    };
+    check();
     const web = entry?.web;
     if (!web?.mount) throw new Error("This harness has no web workspace.");
     let status = await H.backend(`/api/native/status?harness=${encodeURIComponent(entry.id)}`);
+    check();
     if (!status.available) throw new Error(status.error || "No web workspace is configured.");
     if (!status.running) {
       status = await H.backend("/api/native/start", "POST", { harness: entry.id });
+      check();
     }
     if (!status.running && status.error) throw new Error(status.error);
     let handoff;
     if (web.handoff) {
       const pair = await H.backend("/api/native/pair", "POST", { harness: entry.id });
+      check();
       handoff = pair?.handoff;
       if (!handoff) throw new Error("Could not create a sign-in link. Try again.");
     }
@@ -1345,12 +1376,15 @@
   }
 
   function sendEmbed(payload) {
-    if (embed.ws && embed.ws.readyState === WebSocket.OPEN) {
+    if (embed.ready && !accessEnded && !context.paused && embed.ws?.readyState === WebSocket.OPEN) {
       embed.ws.send(JSON.stringify(payload));
     }
   }
 
   function closeEmbedSocket() {
+    embed.ready = false;
+    embed.ctrlPending = false;
+    updateEmbedKeybar();
     if (!embed.ws) return;
     const socket = embed.ws;
     embed.ws = null;
@@ -1362,6 +1396,7 @@
   }
 
   function connectEmbedded(session) {
+    if (accessEnded || context.paused) return;
     closeEmbedSocket();
     const generation = embed.generation;
     const url = new URL(H.embeddedWsPath(context, session.id), location.origin);
@@ -1370,13 +1405,11 @@
     socket.binaryType = "arraybuffer";
     embed.ws = socket;
     socket.onopen = () => {
-      if (generation !== embed.generation) return;
-      setStartupStatus("running", "ok");
-      sendEmbed({ type: "resize", cols: embed.term.cols, rows: embed.term.rows });
-      if (!isMobileView()) embed.term.focus();
+      if (generation !== embed.generation || embed.ws !== socket) return;
+      setStartupStatus("checking session", "warn");
     };
     socket.onmessage = (event) => {
-      if (generation !== embed.generation) return;
+      if (generation !== embed.generation || embed.ws !== socket) return;
       if (typeof event.data !== "string") {
         embed.term.write(new Uint8Array(event.data));
         return;
@@ -1384,11 +1417,22 @@
       let message;
       try { message = JSON.parse(event.data); } catch { return; }
       if (message.type === "ready" && message.session) {
+        if (message.session.id !== session.id) {
+          closeEmbedSocket();
+          return setStartupStatus("session changed", "bad");
+        }
         embed.session = message.session;
+        embed.ready = embed.session.status === "running";
+        if (embed.ready) {
+          sendEmbed({ type: "resize", cols: embed.term.cols, rows: embed.term.rows });
+          if (!isMobileView()) embed.term.focus();
+        }
         setStartupStatus(embed.session.status === "running" ? "running" : "exited", embed.session.status === "running" ? "ok" : "warn");
         return;
       }
       if (message.type === "exit") {
+        embed.ready = false;
+        embed.session = null;
         setStartupStatus("exited", "warn");
         const entry = embed.entry;
         showStartupMessage({
@@ -1402,7 +1446,7 @@
     };
     socket.onclose = () => {
       if (embed.ws !== socket) return;
-      embed.ws = null;
+      closeEmbedSocket();
       if (generation !== embed.generation) return;
       if (embed.session?.status === "running") setStartupStatus("disconnected", "warn");
     };
@@ -1410,8 +1454,10 @@
   }
 
   async function startEmbedded(entry, restart = false) {
-    if (!entry) return;
+    if (!entry || accessEnded || context.paused) return;
     const generation = ++embed.generation;
+    closeEmbedSocket();
+    embed.session = null;
     $("startupTerminal").hidden = false;
     $("startupMessage").hidden = true;
     $("startupKeybar").hidden = false;
@@ -1463,10 +1509,11 @@
       const cols = embed.term.cols;
       const rows = embed.term.rows;
       if (restart) {
-        closeEmbedSocket();
-        await H.backend("/api/embedded/close", "POST", { harness: entry.id }).catch(() => null);
+        await H.backend("/api/embedded/close", "POST", { harness: entry.id });
+        if (generation !== embed.generation) return;
       }
       const cwd = await startupCwd();
+      if (generation !== embed.generation) return;
       const result = await H.backend("/api/embedded/start", "POST", {
         harness: entry.id,
         cwd,
@@ -1514,6 +1561,8 @@
     open.hidden = false;
     open.textContent = "Open again";
     const attempt = async () => {
+      if (open.disabled || accessEnded || context.paused) return;
+      open.disabled = true;
       try {
         setStartupStatus("opening", "warn");
         $("startupMessageTitle").textContent = `Opening ${entry.label} Web UI`;
@@ -1525,7 +1574,9 @@
       } catch (error) {
         setStartupStatus("failed", "bad");
         $("startupMessageTitle").textContent = `Could not open ${entry.label} Web UI`;
-        $("startupMessageText").textContent = errorText(error);
+        $("startupMessageText").textContent = `${errorText(error)} Check ${entry.label} on ${context.node?.name || node()}. Open again requests a fresh login. Keep your site data.`;
+      } finally {
+        open.disabled = false;
       }
     };
     open.onclick = () => { void attempt(); };
@@ -1702,6 +1753,11 @@
     if (unchanged) return;
     container.hidden = !state.items.length;
     container.replaceChildren();
+    if (state.items.length) {
+      const note = document.createElement("p");
+      note.textContent = `Queued on ${context.node?.name || node()} · Unsent messages are lost if the Agent Harness helper restarts.`;
+      container.append(note);
+    }
     const token = selection;
     const button = (parent, text, run) => {
       const btn = document.createElement("button");
@@ -1771,7 +1827,7 @@
 
   async function sendPrompt(event, steer = false) {
     event?.preventDefault();
-    if (!current || $("prompt").disabled) return;
+    if (!current || $("prompt").disabled || disconnected || context?.paused) return;
     const text = $("prompt").value.trim();
     if (!text && !image) return;
     const id = current.id;
@@ -1791,7 +1847,7 @@
       if (result?.queued || result?.duplicate || text.startsWith("/")) confirmMessage(id, client_id);
     } catch (error) {
       if (!outbox.get(id)?.has(client_id)) return;
-      item.error = `${errorText(error)} · Check delivery before resending.`;
+      item.error = `Check this conversation on ${context.node?.name || node()} before resending. ${errorText(error)}`;
       if (current?.id === id) showFailed(item);
     }
   }
@@ -2113,8 +2169,50 @@
 
   window.orqella.ready(async (ctx) => {
     context = ctx;
+    const endAccess = () => {
+      accessEnded = true;
+      interruption++;
+      ++selection;
+      ++embed.generation;
+      closeSocket();
+      closeEmbedSocket();
+      clearInterval(activityTimer);
+      const note = document.createElement("p");
+      note.setAttribute("role", "status");
+      note.textContent = `Agent Harness access ended on ${ctx.node?.name || "this computer"}. Review access in Settings → Apps and reopen the workspace.`;
+      // Keep pending UI callbacks scoped to an inert, invisible subtree.
+      const retired = document.createElement("div");
+      retired.hidden = retired.inert = true;
+      retired.append(...document.body.children);
+      document.body.append(retired, note);
+    };
+    if (!hasGrant(ctx,"backend")) return endAccess();
+    window.orqella.onContext?.(next => {
+      if (accessEnded) return;
+      if (!hasGrant(next,"backend") || next.module?.remote_node !== ctx.module?.remote_node ||
+          next.module?.installation_id !== ctx.module?.installation_id) return endAccess();
+      const wasPaused = context.paused;
+      if (next.paused || !hasGrant(next,"app.open")) interruption++;
+      context = next;
+      if (next.paused) {
+        ++embed.generation;
+        closeEmbedSocket();
+        if (!$("startupShell").hidden) setStartupStatus("paused", "warn");
+      } else if (wasPaused && embed.session?.status === "running") {
+        connectEmbedded(embed.session);
+      } else if (wasPaused && !$("startupShell").hidden) {
+        setStartupStatus("check the destination before reopening", "warn");
+      }
+      if (!current) return;
+      if (next.paused) {
+        closeSocket();
+        disconnected = true;
+      } else if (wasPaused) connect();
+      renderProgress();
+    });
     if (explicitWorkspacePath()) return initWorkspace();
     const startup = await loadStartup();
+    if (accessEnded) return;
     if (!startup || startup.kind === "orqella" || !startup.harness) return initWorkspace();
     showStartupShell();
     if (startup.kind === "tui") return initEmbeddedStartup(startup);

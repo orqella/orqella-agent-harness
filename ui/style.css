@@ -267,7 +267,7 @@ body { margin: 0; background: var(--bg); color: var(--ink); font-family: var(--f
 .control-deck { flex: none; position: relative; width: min(100%, 900px); margin-inline: auto; padding-top: 6px; border-top: 1px solid var(--line); }
 .control-deck .composer-meta { display: flex; padding: 0 12px; gap: 8px; }
 #agentName, #activity { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-#agentName { color: var(--ink); font-weight: 600; }
+#agentName { color: var(--ink); font-weight: 600; overflow-wrap: anywhere; white-space: normal; max-height: 4.5em; overflow-y: auto; }
 #activity { flex: 1; }
 #density { width: auto; padding: 3px 6px; color: var(--muted); font-size: 12px; }
 #quickConfigs { min-width: 0; gap: 6px; }
