@@ -31,6 +31,81 @@
   let image = null;
   const drafts = new Map();
   const outbox = new Map();
+  const draftOwners = new Map();
+  const retainedDrafts = new Map();
+  let recoveredWorkspace = null, checkpointWriter, submitting = false;
+  function recoveryStatus(text) {
+    let status = $("recoveryStatus");
+    if (!status) {
+      status = document.createElement("p");
+      status.id = "recoveryStatus"; status.className = "small bad";
+      status.setAttribute("role", "status");
+      document.body.prepend(status);
+    }
+    status.textContent = text; status.hidden = !text;
+  }
+  function checkpoint() {
+    const saving = checkpointWriter?.() || Promise.resolve();
+    saving.catch(() => {});
+    return saving;
+  }
+  function workspaceSnapshot() {
+    const conversations = [...retainedDrafts.values()];
+    for (const id of new Set([...drafts.keys(), ...outbox.keys(), ...(current ? [current.id] : [])])) {
+      const owner = draftOwners.get(id);
+      if (!owner) continue;
+      const draft = drafts.get(id);
+      conversations.push({ ...owner, text: draft?.text || "", image: draft?.image || null,
+        pending: [...(outbox.get(id)?.values() || [])].map(item => ({
+          text: item.text, images: item.images, steer: !!item.steer, client_id: item.client_id,
+        })) });
+    }
+    return { selected: current?.id || recoveredWorkspace?.selected || "", conversations };
+  }
+  async function initRecovery() {
+    if (context.view_state !== 1) return;
+    try {
+      const port = await window.orqella.viewState({
+        schema: "agent-harness.workspace", version: 1,
+        restore(state) { recoveredWorkspace = window.HarnessRecovery.decode(state); return true; },
+      });
+      checkpointWriter = window.HarnessRecovery.writer(port, workspaceSnapshot, recoveryStatus);
+    } catch (error) { recoveryStatus(`Draft recovery unavailable: ${error.message}`); }
+  }
+  function restoreWorkspace() {
+    if (!recoveredWorkspace) return;
+    for (const row of recoveredWorkspace.conversations) {
+      const session = sessions.find(session => window.HarnessRecovery.same(row, session));
+      if (!session) {
+        retainedDrafts.set(JSON.stringify([row.id, row.harness, row.upstream, row.cwd]), row);
+        continue;
+      }
+      draftOwners.set(row.id, window.HarnessRecovery.identity(session));
+      if (row.text || row.image) drafts.set(row.id, { text: row.text, image: row.image });
+      if (row.pending.length) outbox.set(row.id, new Map(row.pending.map(item => [item.client_id, {
+        ...item, error: "Delivery is uncertain. Check this conversation before resending.",
+      }])));
+    }
+    if (retainedDrafts.size) {
+      const panel = document.createElement("details");
+      panel.className = "card"; panel.id = "retainedDrafts";
+      const label = document.createElement("summary");
+      label.textContent = "Recovered drafts from unavailable conversations";
+      panel.append(label);
+      for (const row of retainedDrafts.values()) {
+        const heading = document.createElement("p");
+        heading.textContent = `${row.harness} · ${row.cwd || "Folder unknown"} · ${row.id}`;
+        const field = document.createElement("textarea");
+        field.readOnly = true;
+        field.setAttribute("aria-label", `Recovered draft ${row.id}`);
+        // Preserve attachments and uncertain deliveries as selectable JSON when
+        // the conversation is missing; never adopt or create it automatically.
+        field.value = JSON.stringify(row, null, 2);
+        panel.append(heading, field);
+      }
+      document.body.prepend(panel);
+    }
+  }
   const plans = new Map();
   const files = new Set();
   let timeline, requests;
@@ -540,6 +615,8 @@
       drafts.delete(localId);
       outbox.delete(localId);
       positions.delete(localId);
+      draftOwners.delete(localId);
+      checkpoint();
       toast(
         result.native_deleted
           ? "Conversation deleted."
@@ -601,9 +678,11 @@
 
   function saveDraft() {
     if (!current) return;
+    draftOwners.set(current.id, window.HarnessRecovery.identity(current));
     const text = $("prompt").value;
     if (text || image) drafts.set(current.id, { text, image });
     else drafts.delete(current.id);
+    return checkpoint();
   }
 
   function restoreDraft(draft) {
@@ -654,6 +733,8 @@
       restoreDraft(drafts.get(session.id));
     }
     current = session;
+    draftOwners.set(session.id, window.HarnessRecovery.identity(session));
+    checkpoint();
     observedStart = null;
     historyLoading = false;
     lastSeq = 0;
@@ -1030,6 +1111,7 @@
       return;
     }
     $("prompt").value = `/${item.name} `;
+    saveDraft();
     $("prompt").focus();
     if (item.options?.length) refreshCommandMenu();
     else closeCommandMenu();
@@ -1809,6 +1891,7 @@
   function confirmMessage(id, key) {
     if (!outbox.get(id)?.delete(key)) return;
     if (current?.id === id) timeline.confirm(key);
+    checkpoint();
   }
 
   function displayPending(item) {
@@ -1819,23 +1902,40 @@
   function showFailed(item) {
     timeline.fail(item.client_id, item.error, () => {
       if ($("prompt").value || image) return toast("Finish your draft before restoring this message.");
-      confirmMessage(current.id, item.client_id);
       restoreDraft({text:item.text, image:item.images[0]});
+      saveDraft();
+      confirmMessage(current.id, item.client_id);
       $("prompt").focus();
     });
   }
 
   async function sendPrompt(event, steer = false) {
     event?.preventDefault();
-    if (!current || $("prompt").disabled || disconnected || context?.paused) return;
+    if (submitting || !current || $("prompt").disabled || disconnected || context?.paused) return;
     const text = $("prompt").value.trim();
     if (!text && !image) return;
+    const originalText = $("prompt").value, originalImage = image;
+    submitting = true;
     const id = current.id;
     const client_id = crypto.getRandomValues(new Uint32Array(4)).join("-");
     const item = { text, images:image ? [image] : [], steer, client_id };
     if (!outbox.has(id)) outbox.set(id, new Map());
     outbox.get(id).set(client_id, item);
-    restoreDraft();
+    // Commit uncertain delivery before sending. A restarted page reconciles
+    // against reads; it never sends the saved outbox.
+    draftOwners.set(id, window.HarnessRecovery.identity(current));
+    drafts.delete(id);
+    try { await checkpoint(); }
+    catch {
+      // Storage failure is already visible. The explicit Send action remains
+      // usable; the live outbox retains all text/attachments and its outcome.
+    }
+    if (current?.id !== id || disconnected || context?.paused || accessEnded) {
+      outbox.get(id).delete(client_id);
+      if (current?.id === id) saveDraft(); else checkpoint();
+      submitting = false; return;
+    }
+    if ($("prompt").value === originalText && image === originalImage) restoreDraft();
     saveDraft();
     closeCommandMenu();
     collapseOptions();
@@ -1849,7 +1949,7 @@
       if (!outbox.get(id)?.has(client_id)) return;
       item.error = `Check this conversation on ${context.node?.name || node()} before resending. ${errorText(error)}`;
       if (current?.id === id) showFailed(item);
-    }
+    } finally { submitting = false; }
   }
 
   async function stopPrompt() {
@@ -1970,7 +2070,9 @@
     $("hotkeyList").querySelectorAll("[data-hotkey]").forEach((button) => {
       button.onclick = () => runHotkey(button.dataset.hotkey);
     });
-    $("attachButton").onclick = () => image ? clearImage() : $("imageInput").click();
+    $("attachButton").onclick = () => {
+      if (image) { clearImage(); saveDraft(); } else $("imageInput").click();
+    };
     $("closeDelete").onclick = () => finishDelete(false);
     $("cancelDelete").onclick = () => finishDelete(false);
     $("confirmDelete").onclick = () => finishDelete(true);
@@ -2009,6 +2111,7 @@
         $("composerError").hidden = false;
         clearImage();
       }
+      saveDraft();
     };
     const mobileComposer = context.client === "mobile"
       || (context.client !== "desktop" && matchMedia("(pointer: coarse)").matches);
@@ -2054,6 +2157,7 @@
       $("composer").requestSubmit();
     });
     $("prompt").addEventListener("input", () => {
+      saveDraft();
       if (commandMatch()) refreshCommandMenu();
       else closeCommandMenu();
     });
@@ -2108,9 +2212,17 @@
       const [savedView] = await Promise.all([storage.get("view"), loadAll()]);
       if (["compact","expanded","answer"].includes(savedView?.density)) density = savedView.density;
       applyView();
+      restoreWorkspace();
       startActivityPoll();
     } catch (error) {
       $("messages").innerHTML = `<article class="card flat bad">${H.escapeHtml(errorText(error))}</article>`;
+      return;
+    }
+    if (recoveredWorkspace) {
+      const restored = sessions.find(session => session.id === recoveredWorkspace.selected &&
+        draftOwners.has(session.id));
+      if (restored) return selectSession(restored, { refresh: false });
+      showEmpty("Choose a conversation. Recovered drafts are retained on this device.");
       return;
     }
     if (wantedSession) {
@@ -2210,7 +2322,9 @@
       } else if (wasPaused) connect();
       renderProgress();
     });
-    if (explicitWorkspacePath()) return initWorkspace();
+    await initRecovery();
+    if (accessEnded) return;
+    if (recoveredWorkspace || explicitWorkspacePath()) return initWorkspace();
     const startup = await loadStartup();
     if (accessEnded) return;
     if (!startup || startup.kind === "orqella" || !startup.harness) return initWorkspace();

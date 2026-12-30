@@ -61,6 +61,19 @@ Node and network access on first run.
 
 ## The workspace
 
+On hosts advertising device-local view recovery, the workspace automatically
+checkpoints unsent conversation drafts, attachments that fit the host's storage
+limit, the selected conversation and uncertain deliveries. Reload restores
+them only after the host verifies the original machine and installation.
+Missing or changed conversations retain their drafts in a selectable recovery
+panel. Recovery never creates/adopts a conversation or resends a prompt.
+
+Storage errors are visible and keep the current draft in place. Large images
+may exceed the host's checkpoint limit; keep that workspace open until the
+attachment is sent or explicitly removed. Drafts stay on this device and are
+cleared by the host's explicit sign-out/discard controls. Hosts without the
+recovery capability retain drafts only in the live page.
+
 - **Sessions** keeps the selected conversation, active work and drafts in view.
   Inactive conversations move to **History**. Search covers both lists by title,
   agent or folder. **Find agent history** asks installed agents for sessions
