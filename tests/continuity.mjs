@@ -19,8 +19,9 @@ async function fixture(t, kind) {
   });
   await page.addInitScript(kind => {
     const entry = {id:"opencode",label:"OpenCode",web:{mount:"demo",handoff:"opencode"}};
-    const session = {id:"one",harness:entry.id,cwd:"/project",title:"Test",status:"idle"};
+    const session = {id:"one",harness:entry.id,cwd:"/project",created_at:"fixture",title:"Test",status:"idle"};
     const ctx = {node:{name:"Studio"},client:"mobile",module:{id:"agent-harness",granted_permissions:["backend","app.open"]}};
+    if (kind === "tui-storage-failure") ctx.view_state = 1;
     window.writes = [];
     window.channels = [];
     window.WebSocket = class {
@@ -34,12 +35,13 @@ async function fixture(t, kind) {
     })});
     window.orqella = {
       ready(fn) { fn(ctx); },
+      async viewState() { throw Error("Fixture storage unavailable"); },
       onContext(fn) { window.update = changes => fn({...ctx,...changes}); },
       async call(method,{path,method:verb,body} = {}) {
         if (method === "app.open") writes.push(method);
         if (method !== "backend.request") return null;
         if (verb === "POST") writes.push(path);
-        if (path === "/api/startup") return {kind,harness:entry};
+        if (path === "/api/startup") return {kind:kind.startsWith("tui") ? "tui" : kind,harness:entry};
         if (path === "/api/registry" || path === "/api/harnesses") return {harnesses:[entry]};
         if (path.startsWith("/api/sessions?")) return {sessions:[session]};
         if (path.endsWith("/prompt")) {
@@ -50,7 +52,7 @@ async function fixture(t, kind) {
         if (path === "/api/native/pair") return new Promise(resolve => {
           window.finish = () => resolve({handoff:"/fixture"});
         });
-        if (path === "/api/embedded/start") return {session:{id:"one",status:"running"}};
+        if (path === "/api/embedded/start") return {session:{...session,status:"running"}};
         return {};
       },
     };
@@ -105,4 +107,13 @@ test("embedded terminal input requires the intended running session after each p
   await page.evaluate(() => readyChannel("other"));
   await key.click();
   assert.deepEqual(await page.evaluate(() => writes),["/api/embedded/start","resize","input"]);
+});
+
+test("unavailable recovery storage cannot automatically start another embedded TUI", async t => {
+  const page = await fixture(t, "tui-storage-failure");
+  await page.getByText("Saved TUI could not be checked", { exact: true }).waitFor();
+  assert.deepEqual(await page.evaluate(() => writes), []);
+  await page.getByRole("button", { name: "Start TUI", exact: true }).click();
+  await page.waitForFunction(() => channels.length === 1);
+  assert.deepEqual(await page.evaluate(() => writes), ["/api/embedded/start"]);
 });

@@ -61,7 +61,10 @@ destinations render in an embedded PTY owned by this module. Null handling in
 - TUI destinations are embedded PTYs owned by `backend/embedded.py` and rendered
   by `ui/app.js` in the Agent Harness page. Do not navigate to the Terminal
   module or share its sessions, tabs, or storage. One embedded TUI per harness,
-  reattached by harness id, and only while it is running.
+  reattached by harness id, and only while it is running. Independent views may
+  keep different harness TUIs alive. A changed command/folder cannot replace a
+  running TUI without explicit restart. Renderer recovery validates the exact
+  saved session and never calls the start endpoint.
 - Use `ORQELLA_HOST_HOME` for host paths; `HOME` is the module home. Strip
   `ORQELLA_*` variables from every child process, except the deliberate
   `ORQELLA_BIN`/host-`HOME` handoff for the Orqella MCP server.

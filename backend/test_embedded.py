@@ -130,12 +130,20 @@ class EmbeddedTerminalTests(unittest.TestCase):
             self.manager.set_registry(registry)
             self.manager.embedded.start("missing", self.workspace)
 
-    def test_embedded_switching_harnesses_closes_the_previous_tui(self):
+    def test_embedded_harnesses_keep_independent_processes(self):
         first = self.manager.embedded.start("tui", self.workspace, 80, 24)
         second = self.manager.embedded.start("other", self.workspace, 80, 24)
         self.assertNotEqual(first["session"]["id"], second["session"]["id"])
-        self.assertIsNone(self.manager.embedded.get(first["session"]["id"]))
+        self.assertEqual(self.manager.embedded.get(first["session"]["id"]).status, "running")
         self.assertIsNotNone(self.manager.embedded.get(second["session"]["id"]))
+        self.manager.embedded.close("other")
+        self.assertEqual(self.manager.embedded.get(first["session"]["id"]).status, "running")
+
+    def test_changed_destination_cannot_replace_a_running_tui(self):
+        first = self.manager.embedded.start("tui", self.workspace, 80, 24)
+        with self.assertRaisesRegex(ValueError, "restart it explicitly"):
+            self.manager.embedded.start("tui", self.root, 80, 24)
+        self.assertEqual(self.manager.embedded.get(first["session"]["id"]).status, "running")
 
     def test_embedded_process_output_and_exit(self):
         created = self.manager.embedded.start("tui", self.workspace, 80, 24)

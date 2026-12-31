@@ -12,6 +12,13 @@
   function decode(state) {
     if (state === null) return null;
     if (!state || !Array.isArray(state.conversations) || !text(state.selected)) throw Error("Invalid saved workspace.");
+    if (state.embedded !== undefined && state.embedded !== null) {
+      const saved = state.embedded;
+      if (state.conversations.length || state.selected || !saved ||
+          !["id", "harness", "created_at", "cwd"].every(key => text(saved[key])) ||
+          !saved.harness || typeof saved.pending !== "boolean" ||
+          (!saved.pending && (!saved.id || !saved.created_at))) throw Error("Invalid saved terminal.");
+    }
     const ids = new Set();
     for (const row of state.conversations) {
       if (!row || !["id", "harness", "upstream", "cwd"].every(key => text(row[key])) ||
@@ -44,7 +51,7 @@
           while (pending) {
             pending = false;
             const state = snapshot();
-            await port.save(state, { dirty: state.conversations.some(row =>
+            await port.save(state, { dirty: !!state.embedded?.pending || state.conversations.some(row =>
               row.text || row.image || row.pending.length) });
           }
           status("");

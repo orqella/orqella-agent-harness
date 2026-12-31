@@ -50,3 +50,19 @@ test("checkpoint failure is visible and a later edit can retry without losing th
   await save();
   assert.equal(status.at(-1), "");
 });
+
+test("embedded checkpoints distinguish a known terminal from an unconfirmed start", async () => {
+  const state = { selected: "", conversations: [], embedded: {
+    id: "", harness: "fixture", created_at: "", cwd: "/work", pending: true,
+  } };
+  assert.equal(decode(state), state);
+  assert.throws(() => decode({ ...state, embedded: { ...state.embedded, pending: false } }), /terminal/);
+  const saved = [];
+  const save = writer({ async save(state, options) { saved.push(options); } }, () => state, () => {});
+  await save();
+  assert.deepEqual(saved, [{ dirty: true }]);
+  Object.assign(state.embedded, { id: "session", created_at: "2026-12-30T00:00:00Z", pending: false });
+  assert.equal(decode(state), state);
+  await save();
+  assert.deepEqual(saved.at(-1), { dirty: false });
+});

@@ -357,14 +357,13 @@ class EmbeddedTerminals:
             if current and current.status == "running" and current.signature == signature:
                 current.resize(cols, rows)
                 return {"session": current.info(), "created": False}
+            if current and current.status == "running":
+                raise ValueError("this harness already has a running TUI with a different command or folder; restart it explicitly")
             if current:
                 current.close()
                 self.sessions.pop(harness_id, None)
-            # The page shows one embedded terminal at a time. Close any other
-            # harness TUI so switching destinations does not leave PTYs behind.
-            for other_id, other in list(self.sessions.items()):
-                other.close()
-                self.sessions.pop(other_id, None)
+            # Independent views can own different harnesses. Opening one must
+            # not terminate another view's process.
             session = EmbeddedSession(
                 harness_id=harness_id,
                 title=title,

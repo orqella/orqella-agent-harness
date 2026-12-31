@@ -33,7 +33,7 @@
   const outbox = new Map();
   const draftOwners = new Map();
   const retainedDrafts = new Map();
-  let recoveredWorkspace = null, checkpointWriter, submitting = false;
+  let recoveredWorkspace = null, recoveredEmbedded = null, recoveryUnavailable = false, checkpointWriter, submitting = false;
   function recoveryStatus(text) {
     let status = $("recoveryStatus");
     if (!status) {
@@ -50,6 +50,9 @@
     return saving;
   }
   function workspaceSnapshot() {
+    if (!workspaceStarted && (embed.recovery || recoveredEmbedded)) {
+      return { selected: "", conversations: [], embedded: embed.recovery || recoveredEmbedded };
+    }
     const conversations = [...retainedDrafts.values()];
     for (const id of new Set([...drafts.keys(), ...outbox.keys(), ...(current ? [current.id] : [])])) {
       const owner = draftOwners.get(id);
@@ -67,10 +70,18 @@
     try {
       const port = await window.orqella.viewState({
         schema: "agent-harness.workspace", version: 1,
-        restore(state) { recoveredWorkspace = window.HarnessRecovery.decode(state); return true; },
+        restore(state) {
+          const saved = window.HarnessRecovery.decode(state);
+          recoveredEmbedded = saved?.embedded || null;
+          recoveredWorkspace = recoveredEmbedded ? null : saved;
+          return true;
+        },
       });
       checkpointWriter = window.HarnessRecovery.writer(port, workspaceSnapshot, recoveryStatus);
-    } catch (error) { recoveryStatus(`Draft recovery unavailable: ${error.message}`); }
+    } catch (error) {
+      recoveryUnavailable = true;
+      recoveryStatus(`Draft recovery unavailable: ${error.message}`);
+    }
   }
   function restoreWorkspace() {
     if (!recoveredWorkspace) return;
@@ -1347,6 +1358,7 @@
     ws: null,
     session: null,
     entry: null,
+    recovery: null,
     ctrlPending: false,
     generation: 0,
   };
@@ -1499,7 +1511,7 @@
       let message;
       try { message = JSON.parse(event.data); } catch { return; }
       if (message.type === "ready" && message.session) {
-        if (message.session.id !== session.id) {
+        if (["id", "harness", "created_at", "cwd"].some(key => message.session[key] !== session[key])) {
           closeEmbedSocket();
           return setStartupStatus("session changed", "bad");
         }
@@ -1535,11 +1547,12 @@
     socket.onerror = () => {};
   }
 
-  async function startEmbedded(entry, restart = false) {
+  async function startEmbedded(entry, restart = false, recovered = null) {
     if (!entry || accessEnded || context.paused) return;
     const generation = ++embed.generation;
     closeEmbedSocket();
     embed.session = null;
+    embed.entry = entry;
     $("startupTerminal").hidden = false;
     $("startupMessage").hidden = true;
     $("startupKeybar").hidden = false;
@@ -1547,7 +1560,7 @@
     $("startupRestart").textContent = "Restart";
     $("startupRestart").onclick = () => { void startEmbedded(entry, true); };
     try {
-      setStartupStatus("starting", "warn");
+      setStartupStatus(recovered ? "checking saved session" : "starting", "warn");
       await ensureXterm();
       if (generation !== embed.generation) return;
       if (!embed.term) {
@@ -1594,37 +1607,56 @@
         await H.backend("/api/embedded/close", "POST", { harness: entry.id });
         if (generation !== embed.generation) return;
       }
-      const cwd = await startupCwd();
-      if (generation !== embed.generation) return;
-      const result = await H.backend("/api/embedded/start", "POST", {
-        harness: entry.id,
-        cwd,
-        cols,
-        rows,
-      });
+      let result;
+      if (recovered) {
+        const { sessions = [] } = await H.backend("/api/embedded");
+        const session = sessions.find(session => session.status === "running" &&
+          ["id", "harness", "created_at", "cwd"].every(key => session[key] === recovered[key]));
+        if (recovered.pending || !session) {
+          throw Error(recovered.pending
+            ? "The previous start was not confirmed. Check the running TUI before explicitly restarting."
+            : "The saved TUI has ended or changed. Start a new TUI explicitly to continue.");
+        }
+        result = { session };
+      } else {
+        const cwd = await startupCwd();
+        if (generation !== embed.generation) return;
+        embed.recovery = { id: "", harness: entry.id, created_at: "", cwd, pending: true };
+        await checkpoint();
+        if (generation !== embed.generation) return;
+        result = await H.backend("/api/embedded/start", "POST", { harness: entry.id, cwd, cols, rows });
+      }
       if (generation !== embed.generation) return;
       embed.session = result.session;
-      embed.entry = entry;
+      embed.recovery = { id: result.session.id, harness: result.session.harness,
+        created_at: result.session.created_at, cwd: result.session.cwd, pending: false };
+      await checkpoint();
+      if (generation !== embed.generation) return;
       connectEmbedded(embed.session);
     } catch (error) {
       if (generation !== embed.generation) return;
       setStartupStatus("failed", "bad");
       showStartupMessage({
         eyebrow: "Terminal startup destination",
-        title: `Could not start ${entry.label} TUI`,
+        title: recovered ? `Saved ${entry.label} TUI unavailable` : `Could not start ${entry.label} TUI`,
         text: errorText(error),
-        openLabel: "Try again",
+        openLabel: "Restart TUI",
         onOpen: () => startEmbedded(entry, true),
       });
     }
   }
 
-  async function initEmbeddedStartup(startup) {
+  async function initEmbeddedStartup(startup, recovered = null) {
     const entry = startup.harness;
     document.title = `${entry.label} TUI · Agent Harness`;
     $("startupTitle").textContent = `${entry.label} TUI`;
     wireStartupShell();
-    await startEmbedded(entry, false);
+    if (recoveryUnavailable && !recovered) {
+      return showStartupMessage({ title: "Saved TUI could not be checked",
+        text: "Recovery storage is unavailable. Check the current TUI before starting explicitly.",
+        openLabel: "Start TUI", onOpen: () => startEmbedded(entry, false) });
+    }
+    await startEmbedded(entry, false, recovered);
   }
 
   async function initWebStartup(startup) {
@@ -2324,6 +2356,24 @@
     });
     await initRecovery();
     if (accessEnded) return;
+    if (recoveredEmbedded && !explicitWorkspacePath()) {
+      showStartupShell();
+      try {
+        const value = await H.backend("/api/registry");
+        const entry = value.harnesses?.find(entry => entry.id === recoveredEmbedded.harness &&
+          entry.enabled !== false && entry.tui?.command);
+        if (!entry) {
+          wireStartupShell();
+          return showStartupMessage({ title: "Saved TUI unavailable",
+            text: "Its harness is disabled or missing. Choose the Orqella workspace or review startup settings." });
+        }
+        return initEmbeddedStartup({ harness: entry }, recoveredEmbedded);
+      } catch {
+        wireStartupShell();
+        return showStartupMessage({ title: "Saved TUI unavailable",
+          text: "Could not verify its harness. Reconnect and reopen this view." });
+      }
+    }
     if (recoveredWorkspace || explicitWorkspacePath()) return initWorkspace();
     const startup = await loadStartup();
     if (accessEnded) return;

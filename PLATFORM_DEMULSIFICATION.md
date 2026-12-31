@@ -51,4 +51,23 @@ its conversation was deleted externally. No real agent/provider was invoked.
 
 The integration also exposed consecutive reloads before a replacement
 checkpoint; Core `e4edf60` retains opaque ancestry for that case. Full native
-renewal, embedded-TUI renderer loss and physical-phone acceptance remain open.
+renewal and physical-phone acceptance remain open.
+
+## Embedded TUI recovery
+
+The workspace checkpoints the exact TUI ID, harness, creation time and folder.
+Renderer restoration reads the current session list and attaches only that
+running session. An ended or changed session requires an explicit restart.
+An unconfirmed start remains pending across reload; no input or start request
+is replayed. Unavailable recovery storage requires an explicit start.
+Conversation deep links continue to take priority over TUI restoration.
+
+Different harnesses can stay alive in independent windows. A new command or
+folder cannot replace an existing running harness without explicit restart.
+
+Verification: **141 backend tests**, **10 UI unit tests**, module validation,
+and **6 browser journeys** passed. The real-daemon TUI journey crashes Chromium's
+renderer, restores opaque history in a fresh renderer, reattaches with one
+original start and no repeated input, refuses an ended session, and retains an
+unconfirmed start after losing its reply. This is browser-host acceptance;
+native WebView and physical-device coverage remains open.
